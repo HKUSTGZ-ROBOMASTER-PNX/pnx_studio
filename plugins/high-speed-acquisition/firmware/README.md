@@ -1,6 +1,20 @@
-# STM32H723 1 kHz acquisition test producer
+# STM32H723 acquisition producers
 
-This directory is a standalone integration module; it does not assume an existing target firmware tree. Copy the `.hpp` and `.cpp` files into a Cortex-M7 C++ project and call:
+Use exactly one producer implementation:
+
+- `stm32h723_multichannel_acquisition.*` implements the compact Phase 2 protocol. `PNX_ACQ_CHANNEL_COUNT` selects the channel count at compile time; the default is two channels, 12 bytes per frame, and 2048 frames (24 KiB used from the 32 KiB ring budget).
+- `stm32h723_acquisition_test.*` retains the Phase 1 `{ sequence, ~sequence }` integer test stream.
+
+For Phase 2, call `pnx::multichannel_acquisition::init(SystemCoreClock)` after clock/MPU setup. From the sample ISR:
+
+```cpp
+float channels[pnx::multichannel_acquisition::kChannelCount] = {position, velocity};
+pnx::multichannel_acquisition::publish(channels);
+```
+
+The template exposes `g_acq_ring`, `g_acq_write_count`, `g_acq_channel_count`, and `g_acq_timestamp_frequency`. Capacity is the largest power of two not exceeding `floor(32768 / sizeof(Frame))`; both firmware and Studio use `write_count & (capacity - 1)`. A frame stores only the raw DWT timestamp and float channels. Studio infers the CSV sequence from its read cursor.
+
+The Phase 1 module remains a standalone integration example. Copy the `.hpp` and `.cpp` files into a Cortex-M7 C++ project and call:
 
 1. `pnx::acquisition_test::init()` after MPU/cache initialization.
 2. `pnx::acquisition_test::sample_1khz_isr()` exactly once from a 1 kHz timer ISR.

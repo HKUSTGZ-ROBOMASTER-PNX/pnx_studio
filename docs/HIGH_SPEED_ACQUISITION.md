@@ -1,14 +1,48 @@
-# High-speed Acquisition — Phase 1
+# High-speed Acquisition — Phase 1 and Phase 2
 
 ## Scope and architecture
 
-Phase 1 validates a 1 kHz, 8-byte test stream from STM32H723 RAM_D1. The built-in `high-speed-acquisition` plugin uses the already active debug adapter session and the existing DAP `readMemory` request. It does not create a probe connection, write target memory, halt, resume, or reset the MCU.
+The plugin supports the Phase 1 8-byte integer test stream and the Phase 2 timestamped float-channel stream from STM32H723 RAM_D1. It uses the already active debug adapter session and the existing DAP `readMemory` request. It does not create a probe connection, write target memory, halt, resume, or reset the MCU.
 
 The plugin's main-process half owns polling, ring decoding, validation, state, and the CSV stream. Its Renderer half only owns configuration and status. The pure `ring-reader.cjs` module is independent of Electron and hardware.
 
 The current adapter's `writeMemory` path is deliberately not used: when the target is running, that request calls `with_auto_pause`, halts the core, writes, and resumes it. `readMemory` is not wrapped in `with_auto_pause` and goes directly through the existing worker/backend memory read.
 
-## Target protocol
+## Phase 2 target protocol
+
+All values are little-endian. The ring has a fixed 32 KiB memory budget. The target exposes four ELF symbols:
+
+- `g_acq_ring`
+- `g_acq_write_count`
+- `g_acq_channel_count`
+- `g_acq_timestamp_frequency`
+
+Every frame is one `uint32_t DWT_timestamp` followed by `g_acq_channel_count` contiguous `float32` values. No sequence, names, type descriptors, or offsets are stored in a frame.
+
+```text
+frame_size       = 4 + 4 * channel_count
+maximum_frames   = floor(32768 / frame_size)
+capacity         = largest power of two <= maximum_frames
+slot             = write_count & (capacity - 1)
+```
+
+The default firmware template uses two channels, so `frame_size = 12`, `capacity = 2048`, and the ring symbol occupies 24576 bytes of the 32 KiB budget. At 1000 Hz the nominal target payload rate is 12000 B/s. Studio reads the channel count and timestamp frequency once when acquisition starts, calculates the same layout, and rejects invalid metadata or a batch size larger than the calculated capacity.
+
+The Studio mode identifier for this compact layout is `float-channels-dwt-compact`. The removed-sequence layout is not wire-compatible with the former `float-channels` mode. A saved legacy mode is deliberately rejected instead of being migrated automatically, so an old firmware image cannot silently be decoded as the compact format.
+
+DWT timestamps and `write_count` use modulo-`uint32_t` subtraction, so normal 32-bit wrap is supported. Timestamp intervals greater than `INT32_MAX` cycles and producer-count jumps greater than `INT32_MAX` frames are treated as an anomaly rather than guessed. Consequently, the target must not stop publishing for more than half a DWT wrap between adjacent retained frames, and one polling gap must not span more than `INT32_MAX` produced frames.
+
+The first captured DWT timestamp defines `time_s = 0`. Subsequent timestamps are unwrapped into a continuous time axis using `g_acq_timestamp_frequency`. Period mean, minimum, maximum, and population standard deviation are calculated online with constant memory. The nominal UI sample rate is used only to report actual-rate error; it does not construct the Phase 2 time axis.
+
+Phase 2 CSV schema:
+
+```text
+time_s,sequence,timestamp_cycles,<configured channel names...>
+```
+
+`sequence` is an inferred sequence number generated from Studio's `read_cursor`; it is not a value read from the MCU frame. It remains continuous modulo `uint32_t` across ordinary counter wrap and advances over frames skipped during overflow recovery. Because it is inferred, it cannot independently prove per-frame sequence integrity. The double `write_count` read and whole-batch overwrite check remain responsible for rejecting a batch that may have been overwritten. Missing channel names default to `channel_0`, `channel_1`, and so on.
+
+## Phase 1 integer test protocol
 
 All fields are little-endian.
 
@@ -25,7 +59,7 @@ All fields are little-endian.
 Acquisition starts at the current `write_count`, so pre-existing stale SRAM contents are not emitted. For each batch the reader:
 
 1. reads `write_count`;
-2. detects backlog overflow and advances to the oldest frame that can still exist;
+2. detects backlog overflow and advances to a recent batch with at least half a ring of overwrite headroom;
 3. reads up to the configured batch size, using two DAP reads when the range crosses the ring tail;
 4. reads `write_count` again;
 5. discards the whole batch if producer progress proves any requested slot may have been overwritten;
@@ -39,21 +73,45 @@ time_s,sequence,check
 
 `time_s` is the PC reader's logical sample offset divided by the configured sample rate. It is not a target hardware timestamp. CSV writes are awaited in the main process, which applies filesystem backpressure and prevents unbounded Renderer or main-process buffering.
 
+The configured poll period is only used while the observed backlog is zero. If a batch leaves any backlog, the next batch starts immediately. On overflow, the reader deliberately skips older frames that are already unsafe to chase and retries a recent window. The read-before/read-after overwrite check remains strict: a batch that may have been overwritten is discarded in full and counted as `overwritten-during-read`.
+
+## Performance diagnostics
+
+The status view separates raw DAP work from successfully persisted protocol payload:
+
+- raw bytes, wall-clock throughput, active DAP throughput, call count, and cumulative `readMemory` time;
+- counter-read and ring-data call counts/times;
+- decode time, CSV write time and CSV write count;
+- idle poll-wait count/time;
+- discarded batch count, including the `overwritten-during-read` reason;
+- provably overwritten samples and additional recovery-skipped samples as separate counters;
+- saved payload bytes and effective saved throughput.
+
+Raw bytes include the Phase 2 metadata reads, counter reads around each batch (and initialization), plus ring bytes even if a later overwrite check discards the batch. Saved bytes count only frame payload whose CSV write completed. These metrics distinguish a slow DAP path, worker contention, decoding, disk backpressure, idle sleeping, and overwrite discards without per-frame logging.
+
 ## STM32H723 integration
 
 The standalone producer, GNU linker fragment, HAL integration example, and MPU/D-Cache notes are in `plugins/high-speed-acquisition/firmware/`.
 
 The recommended layout reserves the final 64 KiB of the 320 KiB RAM_D1 AXI SRAM as `ACQ_RAM` at `0x24040000`. Configure that full region as normal, non-cacheable, non-bufferable, execute-never memory before enabling D-Cache. Both the ring and control word must reside in it. The linker map and the ELF catalog should show:
 
-- `g_acq_ring` in `ACQ_RAM`, 32768 bytes, 32-byte aligned;
+- `g_acq_ring` in `ACQ_RAM`, 24576 bytes for the default two-channel layout, 32-byte aligned;
 - `g_acq_write_count` in `ACQ_RAM`, 4 bytes, 32-byte aligned.
 
-## Hardware test procedure
+## Phase 2 hardware test procedure
+
+1. Compile only `stm32h723_multichannel_acquisition.cpp`, optionally defining `PNX_ACQ_CHANNEL_COUNT`; do not compile the Phase 1 producer at the same time.
+2. Merge `acquisition_ram.ld`, configure the entire `ACQ_RAM` region as non-cacheable, and call `init(SystemCoreClock)` after final clock setup.
+3. Publish a fixed-size float array from the sampling ISR. Verify all four symbols in the ELF/map and confirm the reported timestamp frequency matches the DWT core clock.
+4. Connect without halting the running target. Select **Compact float channels + DWT timestamp**, configure channel names and the nominal diagnostic rate, keep the default batch size `1024`, then start a CSV recording.
+5. Confirm the displayed frame size/capacity, actual sample rate, period statistics, peak backlog, and error counters. Independently verify CSV timestamp deltas and float values.
+
+## Phase 1 hardware test procedure
 
 1. Integrate the supplied producer and linker sections. Configure the dedicated MPU region and a timer Update Event at exactly 1000 Hz.
 2. Build the ELF and confirm both symbols and addresses in the linker map. Flash using the normal project workflow.
 3. Connect PNX Studio in Debug or Monitor mode and leave the MCU running. Open **High-speed Acquisition**.
-4. Select `g_acq_ring` and `g_acq_write_count` from the ELF catalog, or enter their addresses manually. Keep capacity `4096`, sample rate `1000`, batch size `256`, and poll period `10 ms` for the first run.
+4. Select `g_acq_ring` and `g_acq_write_count` from the ELF catalog, or enter their addresses manually. Keep capacity `4096`, sample rate `1000`, batch size `1024`, and poll period `10 ms` for the first run.
 5. Choose a local CSV path and start acquisition. Do not invoke pause, reset, flash, variable writes, or peripheral writes during the run.
 6. Run for at least 60 seconds, then stop. Confirm about 60000 captured rows (allowing for start/stop timing), effective payload throughput near 8000 B/s, and all of the following at zero: overflow count, lost frames, duplicate frames, out-of-order frames, and check failures.
 7. Independently scan the saved CSV: every row must satisfy `check == (~sequence >>> 0)` and consecutive sequences must advance by one modulo `uint32_t`.

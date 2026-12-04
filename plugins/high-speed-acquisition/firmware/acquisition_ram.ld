@@ -16,7 +16,9 @@ SECTIONS
     . = ALIGN(32);
   } >ACQ_RAM
 
-  .acq_control (NOLOAD) :
+  /* Keep control words outside the fixed 32 KiB ring budget. A power-of-two
+   * frame capacity can leave unused bytes at the end of that budget. */
+  .acq_control ORIGIN(ACQ_RAM) + 32K (NOLOAD) :
   {
     . = ALIGN(32);
     KEEP(*(.acq_control))
@@ -24,5 +26,7 @@ SECTIONS
   } >ACQ_RAM
 }
 
-ASSERT(SIZEOF(.acq_ring) == 32768, "acquisition ring must contain 4096 8-byte frames")
-ASSERT((SIZEOF(.acq_ring) + SIZEOF(.acq_control)) <= LENGTH(ACQ_RAM), "ACQ_RAM overflow")
+ASSERT(SIZEOF(.acq_ring) <= 32768, "acquisition ring exceeds the fixed 32 KiB protocol area")
+ASSERT(SIZEOF(.acq_ring) > 0, "acquisition ring is empty")
+ASSERT((ADDR(.acq_control) + SIZEOF(.acq_control)) <=
+       (ORIGIN(ACQ_RAM) + LENGTH(ACQ_RAM)), "ACQ_RAM overflow")
