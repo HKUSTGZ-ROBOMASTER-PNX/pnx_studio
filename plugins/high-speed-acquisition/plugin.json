@@ -1,0 +1,13 @@
+{
+  "id": "high-speed-acquisition",
+  "name": "High-speed Acquisition",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Read an MCU-owned SRAM ring buffer through the active debug session and stream validated frames to CSV.",
+  "main": "main.cjs",
+  "renderer": "renderer.js",
+  "contributes": {
+    "views": [{ "id": "view", "title": "High-speed Acquisition", "location": "editor" }],
+    "commands": [{ "id": "high-speed-acquisition:open", "title": "Open High-speed Acquisition" }]
+  }
+}

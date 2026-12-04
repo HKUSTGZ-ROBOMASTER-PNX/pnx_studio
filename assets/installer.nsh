@@ -2,11 +2,13 @@
 !include nsDialogs.nsh
 
 Var PluginCsv
+Var PluginHighSpeed
 Var PluginImu
 Var PluginMemory
 Var PluginTemplate
 Var PluginSystemId
 Var PluginCsvControl
+Var PluginHighSpeedControl
 Var PluginImuControl
 Var PluginMemoryControl
 Var PluginTemplateControl
@@ -18,6 +20,7 @@ Var PluginSystemIdControl
 # files indicate a fresh installation (or an older release), where all are selected.
 Function ReadPluginSelection
   StrCpy $PluginCsv ${BST_CHECKED}
+  StrCpy $PluginHighSpeed ${BST_CHECKED}
   StrCpy $PluginImu ${BST_CHECKED}
   StrCpy $PluginMemory ${BST_CHECKED}
   StrCpy $PluginTemplate ${BST_CHECKED}
@@ -25,6 +28,10 @@ Function ReadPluginSelection
   StrCpy $PluginSetup ${BST_CHECKED}
   IfFileExists "$INSTDIR\resources\plugin-selection.ini" 0 done
   ReadINIStr $PluginCsv "$INSTDIR\resources\plugin-selection.ini" "plugins" "csv-recorder"
+  ClearErrors
+  ReadINIStr $0 "$INSTDIR\resources\plugin-selection.ini" "plugins" "high-speed-acquisition"
+  IfErrors +2 0
+  StrCpy $PluginHighSpeed $0
   ReadINIStr $PluginImu "$INSTDIR\resources\plugin-selection.ini" "plugins" "imu-attitude"
   ReadINIStr $PluginMemory "$INSTDIR\resources\plugin-selection.ini" "plugins" "memory-image"
   ReadINIStr $PluginTemplate "$INSTDIR\resources\plugin-selection.ini" "plugins" "pnx-template"
@@ -57,19 +64,22 @@ Function PluginSelectionPage
   ${NSD_CreateCheckbox} 4u 30u 95% 12u "CSV Recorder"
   Pop $PluginCsvControl
   ${NSD_SetState} $PluginCsvControl $PluginCsv
-  ${NSD_CreateCheckbox} 4u 48u 95% 12u "IMU Attitude"
+  ${NSD_CreateCheckbox} 4u 48u 95% 12u "High-speed Acquisition"
+  Pop $PluginHighSpeedControl
+  ${NSD_SetState} $PluginHighSpeedControl $PluginHighSpeed
+  ${NSD_CreateCheckbox} 4u 66u 95% 12u "IMU Attitude"
   Pop $PluginImuControl
   ${NSD_SetState} $PluginImuControl $PluginImu
-  ${NSD_CreateCheckbox} 4u 66u 95% 12u "Memory Image Viewer"
+  ${NSD_CreateCheckbox} 4u 84u 95% 12u "Memory Image Viewer"
   Pop $PluginMemoryControl
   ${NSD_SetState} $PluginMemoryControl $PluginMemory
-  ${NSD_CreateCheckbox} 4u 84u 95% 12u "PnX Template Configuration"
+  ${NSD_CreateCheckbox} 4u 102u 95% 12u "PnX Template Configuration"
   Pop $PluginTemplateControl
   ${NSD_SetState} $PluginTemplateControl $PluginTemplate
-  ${NSD_CreateCheckbox} 4u 102u 95% 12u "Gimbal System Identification"
+  ${NSD_CreateCheckbox} 4u 120u 95% 12u "Gimbal System Identification"
   Pop $PluginSystemIdControl
   ${NSD_SetState} $PluginSystemIdControl $PluginSystemId
-  ${NSD_CreateCheckbox} 4u 120u 95% 12u "Embedded Environment Setup"
+  ${NSD_CreateCheckbox} 4u 138u 95% 12u "Embedded Environment Setup"
   Pop $PluginSetupControl
   ${NSD_SetState} $PluginSetupControl $PluginSetup
   nsDialogs::Show
@@ -77,6 +87,7 @@ FunctionEnd
 
 Function PluginSelectionLeave
   ${NSD_GetState} $PluginCsvControl $PluginCsv
+  ${NSD_GetState} $PluginHighSpeedControl $PluginHighSpeed
   ${NSD_GetState} $PluginImuControl $PluginImu
   ${NSD_GetState} $PluginMemoryControl $PluginMemory
   ${NSD_GetState} $PluginTemplateControl $PluginTemplate
@@ -87,6 +98,7 @@ FunctionEnd
 !macro customInstall
   CreateDirectory "$INSTDIR\resources"
   WriteINIStr "$INSTDIR\resources\plugin-selection.ini" "plugins" "csv-recorder" "$PluginCsv"
+  WriteINIStr "$INSTDIR\resources\plugin-selection.ini" "plugins" "high-speed-acquisition" "$PluginHighSpeed"
   WriteINIStr "$INSTDIR\resources\plugin-selection.ini" "plugins" "imu-attitude" "$PluginImu"
   WriteINIStr "$INSTDIR\resources\plugin-selection.ini" "plugins" "memory-image" "$PluginMemory"
   WriteINIStr "$INSTDIR\resources\plugin-selection.ini" "plugins" "pnx-template" "$PluginTemplate"
@@ -94,6 +106,9 @@ FunctionEnd
   WriteINIStr "$INSTDIR\resources\plugin-selection.ini" "plugins" "embedded-setup" "$PluginSetup"
   ${If} $PluginCsv != ${BST_CHECKED}
     RMDir /r "$INSTDIR\resources\plugins\csv-recorder"
+  ${EndIf}
+  ${If} $PluginHighSpeed != ${BST_CHECKED}
+    RMDir /r "$INSTDIR\resources\plugins\high-speed-acquisition"
   ${EndIf}
   ${If} $PluginImu != ${BST_CHECKED}
     RMDir /r "$INSTDIR\resources\plugins\imu-attitude"

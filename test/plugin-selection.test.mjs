@@ -14,3 +14,10 @@ test('rejects invalid selections instead of silently changing installed plugins'
   assert.throws(() => parseSelection('not-a-plugin'), /Unknown plugin/);
   assert.throws(() => readSelection('[plugins]\ncsv-recorder=1\n'), /Invalid plugin selection/);
 });
+
+test('complete selections from older releases enable newly added plugins', () => {
+  const legacy = PLUGINS.filter(([id]) => id !== 'high-speed-acquisition').map(([id]) => `${id}=1`).join('\n');
+  const selected = readSelection(`[plugins]\n${legacy}\n`);
+  assert.equal(selected.has('high-speed-acquisition'), true);
+  assert.equal(selected.size, PLUGINS.length);
+});

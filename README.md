@@ -25,6 +25,7 @@
 - **Memory Image Viewer**：把目标 RAM 中的帧缓冲（摄像头、显示屏、传感器阵列）按 GRAY8 / RGB565 / RGB888 / RGBA8888 / 1-bit / float32 热力图绘制成图像，可实时刷新、导出 PNG。
 - **IMU Attitude**（顶部工具栏立方体图标打开）：手动选择 Roll / Pitch / Yaw 变量（可自动识别），按传感器轴映射（默认前 X、左 Y、上 Z，可调）显示 3D 姿态；开始采样时记录初始位姿作为参考，实时显示各轴 Δ、零漂速率（°/min，最小二乘拟合）和漂移曲线，可随时重新记录零点。模拟目标自带 `imu` 结构体用于体验。
 - **CSV Recorder**：在“录制”面板中选择要录制的变量（+ 添加或从「变量」/「监视」拖入），录制器自行保持这些变量的采样并只写这些列；不选则录制所有正在采样的通道。在主进程中直接写入 CSV 文件，长时间记录不占用窗口内存。
+- **High-speed Acquisition**：通过当前调试会话批量读取 MCU SRAM 覆盖式 Ring Buffer，在主进程中检查覆盖、序号和校验字段并持续写入 CSV；不会创建第二个探针连接，也不会 Halt、Reset 或写入目标。Phase 1 的 STM32H723 测试协议、固件集成与实机流程见 [docs/HIGH_SPEED_ACQUISITION.md](docs/HIGH_SPEED_ACQUISITION.md)。
 - **PnX Template Configuration**：打开 PnX STM32 模板工程后，点击工具栏的模板配置按钮或在命令面板运行“打开模板配置”，按模块和板卡编辑 `configs/user_config.json`。板卡资源从工程中的板级定义读取；保存时检查参数、资源冲突及文件是否被外部修改，并保留未知字段。保存只更新 JSON，构建工程时会重新生成配置头文件；也可在工程目录执行 `cmake -P configs/scripts/generate_config.cmake`。模板脚本是最终校验依据。
 - **Gimbal System Identification**：在命令面板运行“打开系统辨识”，或通过工具栏进入。插件支持分析已有的 Auto-ID V1 `raw.csv`，也支持选择串口和新的输出文件，启动 Yaw 轴实验；在线模式需要目标固件实现 `AUTO_ID_START` / `AUTO_ID_ABORT` 协议，默认 921600 波特，PnX STM32 模板默认不包含该协议。实验会驱动云台运动约 40 秒；中止按钮和关闭视图都会请求固件停止，不能代替急停。原始数据保存在选定的 CSV 中；收到实验元数据后，将其保存在 `<CSV 文件路径>.meta.json`，辨识结果可导出为 JSON。插件使用电流**指令**和角速度拟合一阶模型及延迟，并展示拟合度、饱和与丢样信息。只有提供经过标定、带符号的力矩/指令换算系数时才计算 J 和 B。没有元数据的离线文件使用 V1 默认的 40 秒时长和 20% 基线比例，丢样数未知。插件针对参考工程的 Yaw V1 格式，在线实验尚未实机验证。
 

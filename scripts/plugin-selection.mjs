@@ -1,6 +1,7 @@
 // Common format used by the Windows installer and the WSL installation script.
 export const PLUGINS = [
   ['csv-recorder', 'CSV Recorder'],
+  ['high-speed-acquisition', 'High-speed Acquisition'],
   ['imu-attitude', 'IMU Attitude'],
   ['memory-image', 'Memory Image Viewer'],
   ['pnx-template', 'PnX Template Configuration'],
@@ -23,8 +24,13 @@ export function readSelection(text) {
     const match = /^([^=]+)=(.*)$/.exec(line.trim());
     if (match && ids.has(match[1])) values.set(match[1], match[2].trim());
   }
-  // Selections from releases before this plugin existed keep it enabled.
-  if (!values.has('embedded-setup') && values.size === ids.size - 1) values.set('embedded-setup', '1');
+  // Complete selection files from older releases gain newly introduced plugins.
+  // Still reject arbitrary partial/corrupt files instead of silently enabling items.
+  const missing = [...ids].filter(id => !values.has(id));
+  if (missing.length && missing.every(id => ['embedded-setup', 'high-speed-acquisition'].includes(id))
+      && values.size + missing.length === ids.size) {
+    for (const id of missing) values.set(id, '1');
+  }
   if (values.size !== ids.size || [...values.values()].some(value => value !== '0' && value !== '1')) throw new Error('Invalid plugin selection');
   return new Set([...values].filter(([, value]) => value === '1').map(([id]) => id));
 }
