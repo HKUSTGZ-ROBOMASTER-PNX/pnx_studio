@@ -537,5 +537,5 @@ export function activate(studio) {
   });
 
   studio.commands.register('open', t('Open IMU attitude view'), () => studio.views.open('view'));
-  studio.ui.addToolbarButton({ title: t('IMU Attitude'), icon: 'cube', run: () => studio.views.open('view') });
+  studio.ui.addToolbarButton({ inMenu: true, title: t('IMU Attitude'), icon: 'cube', run: () => studio.views.open('view') });
 }

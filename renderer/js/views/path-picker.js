@@ -33,13 +33,14 @@ export async function pickPath(kind, options = {}) {
   let stored = null;
   try { stored = localStorage.getItem(LAST_DIR); } catch { /* storage unavailable */ }
   const defaultPath = options.defaultPath || '';
-  const startDir = (defaultPath && /[\\/]/.test(defaultPath) ? (kind === 'folder' ? defaultPath : parentOf(defaultPath)) : null)
+  const startDir = (defaultPath && /[\\/]/.test(defaultPath) ? (kind === 'folder' || defaultPath === workspace.root ? defaultPath : parentOf(defaultPath)) : null)
     || workspace.root || stored || info.home;
 
   return new Promise(resolve => {
     let current = startDir;
     let selected = null;
-    let settled = false;
+    let settled = false, checking = false;
+    let request = 0;
     const finish = value => {
       if (settled) return;
       settled = true;
@@ -48,25 +49,34 @@ export async function pickPath(kind, options = {}) {
       resolve(value);
     };
 
-    const pathInput = h('input', { type: 'text', class: 'mono grow', spellcheck: false, onkeydown: event => { if (event.key === 'Enter') navigate(pathInput.value.trim()); } });
+    const pathInput = h('input', { type: 'text', class: 'mono grow', value: startDir, spellcheck: false,
+      oninput: () => { request++; selected = null; }, onkeydown: event => { if (event.key === 'Enter' && !event.isComposing) navigate(pathInput.value.trim()); } });
     const nameInput = kind === 'save'
-      ? h('input', { type: 'text', class: 'mono grow', value: defaultPath.split(/[\\/]/).pop() || '', onkeydown: event => { if (event.key === 'Enter') confirm(); } })
+      ? h('input', { type: 'text', class: 'mono grow', value: defaultPath.split(/[\\/]/).pop() || '', onkeydown: event => { if (event.key === 'Enter' && !event.isComposing) confirm(); } })
       : null;
     const list = h('div', { class: 'picker-files' });
     const status = h('div', { class: 'faint picker-status' });
 
     async function navigate(dir) {
       if (!dir) return;
+      const id = ++request;
       let entries;
-      try { entries = await window.host.fs.listDir(dir); }
-      catch (error) { status.textContent = error.message; return; }
+      try {
+        if (kind === 'file' && await window.host.fs.isFile(dir)) {
+          if (request === id && matchesFilters(dir, options.filters)) finish(dir);
+          else if (request === id) status.textContent = t('Select a file');
+          return;
+        }
+        entries = await window.host.fs.listDir(dir);
+      } catch (error) { if (request === id) status.textContent = error.message; return; }
+      if (request !== id || settled) return;
       current = dir;
       selected = null;
       pathInput.value = dir;
       status.textContent = '';
       const visible = entries.filter(entry => entry.dir || (kind !== 'folder' && matchesFilters(entry.name, options.filters)));
       list.replaceChildren(
-        h('div', { class: 'picker-file', ondblclick: () => navigate(parentOf(current)), onclick: () => navigate(parentOf(current)) },
+        h('div', { class: 'picker-file', onclick: () => navigate(parentOf(current)) },
           icon('folderOpen'), h('span', { class: 'name' }, '..')),
         ...visible.map(entry => {
           const row = h('div', {
@@ -78,16 +88,48 @@ export async function pickPath(kind, options = {}) {
               selected = entry.path;
               if (nameInput) nameInput.value = entry.name;
             },
-            ondblclick: () => { if (!entry.dir) finish(entry.path); },
+            ondblclick: () => { if (!entry.dir) confirm(); },
           }, icon(entry.dir ? 'folder' : 'file'), h('span', { class: 'name' }, entry.name));
           return row;
         }));
       if (!visible.length) list.append(h('div', { class: 'faint picker-empty' }, t('Empty folder')));
     }
 
-    function confirm() {
+    async function confirm() {
+      if (checking || settled) return;
+      const dir = pathInput.value.trim();
+      if (dir !== current) {
+        await navigate(dir);
+        if (settled || current !== dir) return;
+      }
       if (kind === 'folder') finish(current);
-      else if (kind === 'save') { const name = nameInput.value.trim(); if (name) finish(/^([a-z]:\\|\/)/i.test(name) ? name : join(current, name)); }
+      else if (kind === 'save') {
+        const name = nameInput.value.trim();
+        if (!name) { nameInput.focus(); return; }
+        const file = /^(?:[a-z]:\\|\/|\\\\)/i.test(name) ? name : join(current, name);
+        checking = true;
+        const revision = request;
+        try {
+          const exists = await window.host.fs.isFile(file);
+          if (settled || revision !== request || nameInput.value.trim() !== name) return;
+          if (exists) {
+            const replace = await new Promise(accept => {
+              const dismiss = modal({
+                title: t('Replace existing file?'), width: '440px',
+                body: h('code', { class: 'path' }, file),
+                footer: [
+                  h('button', { class: 'btn', onclick: () => dismiss() }, t('Cancel')),
+                  h('button', { class: 'btn primary', onclick: () => { accept(true); dismiss(); } }, t('Replace')),
+                ],
+                onClose: () => accept(false),
+              });
+            });
+            if (!replace) return;
+          }
+          finish(file);
+        } catch (error) { status.textContent = error.message; }
+        finally { checking = false; }
+      }
       else if (selected) finish(selected);
       else status.textContent = t('Select a file');
     }

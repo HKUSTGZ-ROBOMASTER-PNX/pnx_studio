@@ -21,6 +21,10 @@ test('bundled plugins have valid manifests', () => {
   const { plugins, errors } = discover([{ directory: path.join(__dirname, '..', 'plugins'), source: 'builtin' }]);
   assert.deepEqual(errors, []);
   assert.deepEqual(plugins.map(p => p.id).sort(), ['csv-recorder', 'embedded-setup', 'high-speed-acquisition', 'imu-attitude', 'memory-image', 'pnx-template', 'system-identification']);
+  for (const plugin of plugins) {
+    assert.ok(plugin.locales.zh.name, plugin.id);
+    assert.ok(plugin.locales.zh.description, plugin.id);
+  }
 });
 
 test('discover rejects bad ids, API mismatches and escaping entry points', () => {

@@ -7,18 +7,18 @@
 
 :root {
   color-scheme: dark;
-  --frame: #090b10;       /* window frame behind floating panes */
-  --bg-0: #0e1117;        /* tab strips, toolbars inside panes */
-  --bg-1: #12151c;        /* editor surface, inputs */
-  --bg-2: #161a22;        /* panes */
-  --bg-3: #1d222c;        /* hover / raised */
-  --bg-4: #262c38;        /* pressed / selected */
-  --line: #1f242e;
-  --line-strong: #2b3240;
+  --frame: #0c1017;       /* window frame behind floating panes */
+  --bg-0: #111721;        /* tab strips, toolbars inside panes */
+  --bg-1: #131a24;        /* editor surface, inputs */
+  --bg-2: #171f2b;        /* panes */
+  --bg-3: #202b3a;        /* hover / raised */
+  --bg-4: #2b384b;        /* pressed / selected */
+  --line: #263140;
+  --line-strong: #374558;
   --fg-0: #e7eaf0;
-  --fg-1: #b3bac7;
-  --fg-2: #7d8697;
-  --fg-3: #545c6c;
+  --fg-1: #c3cddb;
+  --fg-2: #97a6ba;
+  --fg-3: #75859b;
   --accent: #2fd4bd;
   --accent-strong: #5ce6d2;
   --accent-ink: #032a24;
@@ -43,9 +43,9 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow: 0 16px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --radius-sm: 5px;
-  --radius: 7px;
-  --radius-lg: 10px;
-  --gap: 6px;
+  --radius: 5px;
+  --radius-lg: 7px;
+  --gap: 5px;
   --font-ui: "Inter Variable", "Inter", "Noto Sans SC Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Noto Sans SC Variable", "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5 5 6.5 8 3.5' fill='none' stroke='%237d8697' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -64,7 +64,7 @@
 
 /* Embedded Light */
 :root[data-theme="light"] {
-  --frame: #e4e8ee;
+  --frame: #e6ebf1;
   --bg-0: #f5f7fa;
   --bg-1: #ffffff;
   --bg-2: #fbfcfd;
@@ -75,8 +75,8 @@
   --fg-0: #161b23;
   --fg-1: #3a4351;
   --fg-2: #687284;
-  --fg-3: #9aa3b1;
-  --accent: #0c9e8b;
+  --fg-3: #798599;
+  --accent: #087d70;
   --accent-strong: #08836f;
   --accent-ink: #ffffff;
   --accent-soft: rgba(12, 158, 139, 0.10);

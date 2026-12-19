@@ -53,6 +53,7 @@ export class TabGroup extends Emitter {
     this.root = root;
     this.items = new Map();
     this.order = [];
+    this.closed = [];
     this.active = null;
     root.classList.toggle('compact', compact);
     this.tabs = h('div', { class: 'tabs', role: 'tablist' });
@@ -67,6 +68,7 @@ export class TabGroup extends Emitter {
   open(spec, { activate = true } = {}) {
     if (this.items.has(spec.id)) { if (activate) this.activate(spec.id); return this.items.get(spec.id).view; }
     const view = spec.create();
+    this.closed = this.closed.filter(entry => entry.id !== spec.id);
     const container = h('div', { class: 'view', hidden: true, dataset: { view: spec.id } }, view.el);
     const close = spec.closable === false ? null : iconButton('close', t('Close'), event => { event.stopPropagation(); this.close(spec.id); }, { class: 'small close' });
     const badge = h('span', { class: 'badge', hidden: true });
@@ -79,32 +81,46 @@ export class TabGroup extends Emitter {
     this.order.push(spec.id);
     this.tabs.append(tab);
     this.body.append(container);
-    if (activate || !this.active) this.activate(spec.id);
+    if (activate || !this.active) this.activate(spec.id, { reveal: activate });
     this.updateEmpty();
     this.emit('change');
     return view;
   }
 
-  activate(id) {
+  activate(id, { reveal = true } = {}) {
     const item = this.items.get(id);
     if (!item) return;
     if (this.active && this.active !== id) {
       const previous = this.items.get(this.active);
-      if (previous) { previous.tab.classList.remove('active'); previous.container.hidden = true; previous.view.onHide?.(); }
+      if (previous) { previous.tab.classList.remove('active'); previous.tab.setAttribute('aria-selected', 'false'); previous.container.hidden = true; if (!this.root.classList.contains('collapsed')) previous.view.onHide?.(); }
     }
     this.active = id;
     item.tab.classList.add('active');
+    item.tab.setAttribute('aria-selected', 'true');
     item.container.hidden = false;
-    item.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    item.view.onShow?.();
-    this.root.classList.remove('collapsed');
+    if (this.root.classList.contains('collapsed')) {
+      if (reveal) toggleRegion(this.root.id, true);
+    } else {
+      item.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      item.view.onShow?.();
+    }
     this.emit('activate', id);
+    if (reveal && ['panel', 'inspector'].includes(this.root.id)) saveLayout({ ['active.' + this.root.id]: id });
   }
 
   close(id) {
     const item = this.items.get(id);
     if (!item) return;
     if (item.view.canClose && item.view.canClose() === false) return;
+    if (this.root.id === 'editor') {
+      // Keep factories and small view settings only. In particular, a closed
+      // chart must release its sample buffers and subscription immediately.
+      const spec = item.view.reopenSpec ? item.view.reopenSpec() : item.spec;
+      if (spec) {
+        this.closed.push(spec);
+        if (this.closed.length > 12) this.closed.shift();
+      }
+    }
     item.view.dispose?.();
     item.tab.remove();
     item.container.remove();
@@ -121,9 +137,23 @@ export class TabGroup extends Emitter {
     this.emit('close', id);
   }
 
+  reopen() {
+    const spec = this.closed.at(-1);
+    if (!spec) return notify(t('No recently closed tabs'));
+    const view = this.open(spec);
+    view.onReopen?.();
+    return view;
+  }
+
   has(id) { return this.items.has(id); }
   get(id) { return this.items.get(id)?.view; }
-  setTitle(id, title) { const item = this.items.get(id); if (item) item.tab.querySelector('.name').textContent = title; }
+  setTitle(id, title) {
+    const item = this.items.get(id);
+    if (!item) return;
+    item.tab.querySelector('.name').textContent = title;
+    item.tab.title = item.spec.tooltip || title;
+    this.emit('change');
+  }
   setBadge(id, value) {
     const item = this.items.get(id);
     if (!item) return;
@@ -148,13 +178,13 @@ export function registerSidebar(spec) {
 }
 
 function toggleSidebarView(id) {
-  if (activeSidebar === id && !sidebarEl.classList.contains('collapsed')) { sidebarEl.classList.add('collapsed'); refreshActivity(); saveLayout({ sidebar: null }); return; }
+  if (activeSidebar === id && !sidebarEl.classList.contains('collapsed')) return toggleRegion('sidebar', false);
   showSidebar(id);
 }
 
 export function showSidebar(id) {
   const entry = sidebarViews.get(id);
-  if (!entry) return;
+  if (!entry) return false;
   if (!entry.view) {
     entry.view = entry.spec.create();
     entry.el = h('div', { class: 'pane-view' },
@@ -162,12 +192,16 @@ export function showSidebar(id) {
       h('div', { class: 'pane-body' }, entry.view.el));
     sidebarEl.append(entry.el);
   }
+  if (activeSidebar !== id && !sidebarEl.classList.contains('collapsed')) sidebarViews.get(activeSidebar)?.view?.onHide?.();
   for (const [otherId, other] of sidebarViews) if (other.el) other.el.hidden = otherId !== id;
   activeSidebar = id;
-  sidebarEl.classList.remove('collapsed');
-  entry.view.onShow?.();
-  refreshActivity();
-  saveLayout({ sidebar: id });
+  if (sidebarEl.classList.contains('collapsed')) toggleRegion('sidebar', true);
+  else {
+    entry.view.onShow?.();
+    refreshActivity();
+    saveLayout({ sidebar: id });
+  }
+  return true;
 }
 
 function refreshActivity() {
@@ -183,7 +217,7 @@ function initSplitters() {
     const edge = splitter.dataset.edge;
     const horizontal = edge === 'bottom';
     const saved = layout[`size.${target.id}`];
-    if (saved) target.style[horizontal ? 'height' : 'width'] = `${saved}px`;
+    if (Number.isFinite(saved) && saved > 0) target.style[horizontal ? 'height' : 'width'] = `${saved}px`;
     splitter.addEventListener('pointerdown', event => {
       event.preventDefault();
       splitter.setPointerCapture(event.pointerId);
@@ -198,32 +232,119 @@ function initSplitters() {
         window.dispatchEvent(new Event('studio:layout'));
       };
       const up = () => {
+        splitter.removeEventListener('lostpointercapture', up);
         splitter.classList.remove('dragging');
         splitter.removeEventListener('pointermove', move);
         saveLayout({ [`size.${target.id}`]: horizontal ? target.offsetHeight : target.offsetWidth });
       };
       splitter.addEventListener('pointermove', move);
-      splitter.addEventListener('pointerup', up, { once: true });
+      splitter.addEventListener('lostpointercapture', up, { once: true });
     });
   }
 }
 
-export function toggleRegion(id, force) {
+const regions = [
+  ['sidebar', 'Toggle sidebar', 'Ctrl+B'],
+  ['panel', 'Toggle bottom panel', 'Ctrl+J'],
+  ['inspector', 'Toggle inspector', 'Ctrl+Alt+B'],
+];
+
+export function regionVisible(id) {
+  return !document.getElementById(id).classList.contains('collapsed');
+}
+
+// Focus is temporary. Reloading, opening Watch or leaving focus must not
+// overwrite the user's normal layout with three hidden panels.
+let beforeFocus;
+export function toggleFocus() {
+  const previous = beforeFocus;
+  beforeFocus = previous ? null : new Map(regions.map(([id]) => [id, regionVisible(id)]));
+  for (const [id] of regions) toggleRegion(id, previous?.get(id) ?? false, true);
+  workbench.focusButton.classList.toggle('active', !!beforeFocus);
+  workbench.focusButton.setAttribute('aria-pressed', String(!!beforeFocus));
+}
+
+export function toggleRegion(id, force, temporary = false) {
+  const open = force ?? !regionVisible(id);
+  if (!temporary && beforeFocus) toggleFocus();
   const el = document.getElementById(id);
-  const collapsed = force === undefined ? !el.classList.contains('collapsed') : !force;
-  el.classList.toggle('collapsed', collapsed);
-  document.querySelector(`.splitter[data-target="${id}"]`)?.classList.toggle('hidden', collapsed);
+  const wasOpen = regionVisible(id);
+  el.classList.toggle('collapsed', !open);
+  document.querySelector(`.splitter[data-target="${id}"]`)?.classList.toggle('hidden', !open);
   if (id === 'sidebar') refreshActivity();
-  saveLayout({ [`collapsed.${id}`]: collapsed });
+  if (open !== wasOpen) {
+    const group = workbench[id];
+    const view = id === 'sidebar' ? sidebarViews.get(activeSidebar)?.view : group?.get(group.active);
+    if (open) {
+      group?.items.get(group.active)?.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      view?.onShow?.();
+    } else view?.onHide?.();
+  }
+  if (!temporary) saveLayout({ [`collapsed.${id}`]: !open, ...(id === 'sidebar' ? { sidebar: activeSidebar } : {}) });
   window.dispatchEvent(new Event('studio:layout'));
+}
+
+export function resetLayout() {
+  if (beforeFocus) toggleFocus();
+  for (const [id] of regions) {
+    document.getElementById(id).style.removeProperty(id === 'panel' ? 'height' : 'width');
+    toggleRegion(id, true);
+  }
+  saveLayout({ 'size.sidebar': null, 'size.panel': null, 'size.inspector': null });
+}
+
+// Keep the first screen free of empty panes. User choices, including an
+// explicitly hidden inspector, always take precedence over these defaults.
+export function welcomeLayout(hasProject) {
+  const layout = loadLayout();
+  if (!hasProject && layout.sidebar === 'explorer' && layout['collapsed.sidebar'] == null) toggleRegion('sidebar', false, true);
+  for (const id of ['panel', 'inspector']) {
+    if (layout['collapsed.' + id] == null && !layout['active.' + id]) toggleRegion(id, false, true);
+  }
+}
+
+export function revealDefaultInspector() {
+  if (!beforeFocus && !regionVisible('inspector') && loadLayout()['collapsed.inspector'] == null) {
+    toggleRegion('inspector', true, true);
+  }
+}
+
+export function createLayoutControls() {
+  const buttons = regions.map(([id, label, keys]) => {
+    const button = iconButton(id, `${t(label)} (${keys})`, () => toggleRegion(id));
+    button.setAttribute('aria-controls', id);
+    return button;
+  });
+  const sync = () => buttons.forEach((button, i) => {
+    const open = regionVisible(regions[i][0]);
+    button.setAttribute('aria-pressed', String(open));
+    button.classList.toggle('active', open);
+  });
+  sync();
+  window.addEventListener('studio:layout', sync);
+  return h('div', { class: 'toolbar-group region-controls', oncontextmenu: event => {
+    event.preventDefault();
+    menu({ x: event.clientX, y: event.clientY }, [{ label: t('Reset layout'), icon: 'layout', run: resetLayout }]);
+  } }, buttons);
 }
 
 // ---------------------------------------------------------------- overlays
 const overlay = () => document.getElementById('overlay');
 
 export function modal({ title, body, footer = [], width, onClose }) {
-  const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey, true); onClose?.(); };
-  const onKey = event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } };
+  const invoker = document.activeElement;
+  const close = () => {
+    if (!backdrop.isConnected) return;
+    backdrop.remove();
+    document.removeEventListener('keydown', onKey, true);
+    if (invoker?.isConnected) invoker.focus({ preventScroll: true });
+    onClose?.();
+  };
+  const onKey = event => {
+    if (event.key !== 'Escape' || [...overlay().querySelectorAll('.backdrop, .menu')].at(-1) !== backdrop) return;
+    event.stopImmediatePropagation();
+    close();
+  };
   const dialog = h('div', { class: 'modal', role: 'dialog', 'aria-label': title, style: width ? { width } : null },
     h('header', null, h('h2', null, title), iconButton('close', t('Close'), () => close())),
     h('div', { class: 'body' }, body),
@@ -235,18 +356,45 @@ export function modal({ title, body, footer = [], width, onClose }) {
   return close;
 }
 
+let dismissMenu;
 export function menu(anchor, items) {
+  dismissMenu?.();
   const rect = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, bottom: anchor.y, top: anchor.y };
   const el = h('div', { class: 'menu', role: 'menu' }, items.map(item => item === '-' ? h('div', { class: 'sep' }) : h('div', {
-    class: 'item', role: 'menuitem', onclick: () => { dismiss(); item.run(); },
+    class: 'item', role: 'menuitem', tabindex: -1, onclick: async () => {
+      dismiss();
+      try { await item.run(); } catch (error) { notify(error.message, 'error'); }
+    },
   }, item.icon ? icon(item.icon) : null, item.label, item.hint ? h('span', { class: 'hint' }, item.hint) : null)));
-  const dismiss = () => { el.remove(); document.removeEventListener('mousedown', outside, true); };
+  const dismiss = () => {
+    el.remove();
+    document.removeEventListener('mousedown', outside, true);
+    document.removeEventListener('keydown', key, true);
+    dismissMenu = null;
+  };
+  dismissMenu = dismiss;
   const outside = event => { if (!el.contains(event.target)) dismiss(); };
+  const key = event => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); anchor.focus?.({ preventScroll: true }); }
+      dismiss();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const rows = [...el.querySelectorAll('[role=menuitem]')];
+    if (event.key === 'Enter') { (rows.find(row => row === document.activeElement) || rows[0])?.click(); return; }
+    const index = rows.indexOf(document.activeElement);
+    const next = event.key === 'ArrowDown' ? index + 1 : index < 0 ? -1 : index - 1;
+    rows[(next + rows.length) % rows.length]?.focus();
+  };
   overlay().append(el);
   const width = el.offsetWidth, height = el.offsetHeight;
-  el.style.left = `${Math.min(rect.left, window.innerWidth - width - 8)}px`;
-  el.style.top = `${rect.bottom + height + 8 > window.innerHeight ? rect.top - height - 4 : rect.bottom + 4}px`;
-  setTimeout(() => document.addEventListener('mousedown', outside, true));
+  el.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+  el.style.top = `${Math.max(8, rect.bottom + height + 8 > window.innerHeight ? rect.top - height - 4 : rect.bottom + 4)}px`;
+  document.addEventListener('mousedown', outside, true);
+  document.addEventListener('keydown', key, true);
   return dismiss;
 }
 
@@ -278,7 +426,17 @@ export function initShell() {
   sidebarEl = document.getElementById('sidebar');
   activityEl = document.getElementById('activitybar');
   activityEl.append(h('div', { class: 'top', style: { display: 'contents' } }), h('div', { class: 'bottom' }));
-  workbench.editor = new TabGroup(document.getElementById('editor'), { empty: h('div', { class: 'empty-state' }, brandMark('logo-big'), h('p', { class: 'muted' }, t('Open a source file, a plot or the welcome page.'))) });
+  const reopen = () => workbench.editor.reopen();
+  const restoreButton = h('button', { class: 'btn', hidden: true, title: 'Ctrl+Shift+T', onclick: reopen }, icon('refresh'), t('Reopen closed tab'));
+  workbench.editor = new TabGroup(document.getElementById('editor'), { empty: h('div', { class: 'empty-state' }, brandMark('logo-big'), h('p', { class: 'muted' }, t('Open a source file, a plot or the welcome page.')), restoreButton) });
+  workbench.editor.on('change', () => { restoreButton.hidden = !workbench.editor.closed.length; });
+  workbench.editor.tabs.parentElement.addEventListener('contextmenu', event => {
+    if (!workbench.editor.closed.length) return;
+    event.preventDefault();
+    menu({ x: event.clientX, y: event.clientY }, [{ icon: 'refresh', label: t('Reopen closed tab'), hint: 'Ctrl+Shift+T', run: reopen }]);
+  });
+  workbench.focusButton = iconButton('zoomFit', t('Toggle editor focus') + ' (Ctrl+Alt+Enter)', toggleFocus, { class: 'small' });
+  workbench.editor.actions.append(workbench.focusButton);
   workbench.panel = new TabGroup(document.getElementById('panel'), { compact: true, actions: [iconButton('close', t('Hide panel'), () => toggleRegion('panel', false), { class: 'small' })] });
   workbench.inspector = new TabGroup(document.getElementById('inspector'), { compact: true, actions: [iconButton('close', t('Hide inspector'), () => toggleRegion('inspector', false), { class: 'small' })] });
   initSplitters();

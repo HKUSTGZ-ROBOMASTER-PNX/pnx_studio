@@ -1,5 +1,6 @@
 {
   "id": "csv-recorder",
+  "locales": { "zh": { "name": "CSV 录制", "description": "按时间保存采样值，停止后可直接查看波形。" } },
   "name": "CSV Recorder",
   "version": "1.0.0",
   "apiVersion": 1,

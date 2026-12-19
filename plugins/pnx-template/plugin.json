@@ -1,5 +1,6 @@
 {
   "id": "pnx-template",
+  "locales": { "zh": { "name": "PnX 模板配置", "description": "选择 STM32 板卡、模块和外设资源。" } },
   "name": "PnX Template Configuration",
   "version": "1.0.0",
   "apiVersion": 1,

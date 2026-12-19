@@ -4,8 +4,8 @@
 import { bus } from './lib/emitter.js';
 
 export const THEMES = [
-  { id: 'dark', label: 'Embedded Dark', kind: 'dark', pair: 'light', preview: ['#090b10', '#12151c', '#161a22', '#2fd4bd', '#c49bff', '#9fd88a'] },
-  { id: 'light', label: 'Embedded Light', kind: 'light', pair: 'dark', preview: ['#e4e8ee', '#ffffff', '#fbfcfd', '#0c9e8b', '#8338c9', '#2f8519'] },
+  { id: 'dark', label: 'Embedded Dark', kind: 'dark', pair: 'light', preview: ['#0c1017', '#131a24', '#171f2b', '#2fd4bd', '#c49bff', '#9fd88a'] },
+  { id: 'light', label: 'Embedded Light', kind: 'light', pair: 'dark', preview: ['#e6ebf1', '#ffffff', '#fbfcfd', '#087d70', '#8338c9', '#2f8519'] },
   { id: 'vscode-dark', label: 'VS Code Dark Modern', kind: 'dark', pair: 'vscode-light', preview: ['#111111', '#1f1f1f', '#181818', '#0078d4', '#569cd6', '#ce9178'] },
   { id: 'vscode-light', label: 'VS Code Light Modern', kind: 'light', pair: 'vscode-dark', preview: ['#e8e8e8', '#ffffff', '#f8f8f8', '#005fb8', '#0000ff', '#a31515'] },
   { id: 'github-dark', label: 'GitHub Dark', kind: 'dark', pair: 'github-light', preview: ['#010409', '#0d1117', '#161b22', '#2f81f7', '#ff7b72', '#a5d6ff'] },

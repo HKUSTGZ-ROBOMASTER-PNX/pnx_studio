@@ -2,13 +2,14 @@
 // imported from studio://plugins/<id>/… and its `activate(studio)` receives the API below.
 // Keep this surface stable: it is versioned by `apiVersion` (see docs/PLUGINS.md).
 import { h, icon, iconButton, hex, formatValue, parseNumber } from './lib/dom.js';
-import { Emitter } from './lib/emitter.js';
+import { Emitter, bus } from './lib/emitter.js';
 import { workbench, notify, registerSidebar, showSidebar, modal, menu } from './shell.js';
 import { session } from './session.js';
 import { workspace } from './workspace.js';
-import { pickVariable } from './views/symbols.js';
-import { toolbarExtras } from './views/connection.js';
-import { t, language, addTranslations } from './i18n.js';
+import { pickVariable, pickVariables } from './views/symbols.js';
+import { createWaveformPreview } from './views/plot.js';
+import { addToolbarAction } from './views/connection.js';
+import { t, pluginI18n } from './i18n.js';
 
 const host = window.host;
 export const API_VERSION = 1;
@@ -88,18 +89,18 @@ function createApi(plugin) {
       writeMemory: (address, bytes) => session.writeMemory(address, bytes),
       readValues: ids => session.readValues(ids),
       /** Stream channels to this plugin (merged with other consumers by the session). */
+      canSubscribe: ids => session.canSubscribe(`plugin:${plugin.id}`, ids),
       subscribe: (ids, rate = 1000) => session.setSubscription(`plugin:${plugin.id}`, ids, rate),
       unsubscribe: () => session.setSubscription(`plugin:${plugin.id}`, []),
       /** Events: status, connected, stopped, continued, samples, catalog, coreState, frame, log. */
       on: (event, handler) => { const off = session.on(event, handler); disposers.push(off); return off; },
     },
     ui: {
-      h, icon, iconButton, hex, formatValue, parseNumber, notify, modal, menu, pickVariable,
-      addToolbarButton: ({ title, icon: iconName = 'plugin', run }) => {
-        const button = iconButton(iconName, title, run);
-        toolbarExtras.hidden = false;
-        toolbarExtras.append(button);
-        disposers.push(() => button.remove());
+      h, icon, iconButton, hex, formatValue, parseNumber, notify, modal, menu, pickVariable, pickVariables, createWaveformPreview,
+      openRecording: file => bus.emit('recording:open', file),
+      addToolbarButton: options => {
+        const { button, dispose } = addToolbarAction(options);
+        disposers.push(dispose);
         return button;
       },
     },
@@ -122,7 +123,7 @@ function createApi(plugin) {
     },
     host: { dialog: host.dialog, fs: host.fs },
     /** Plugins ship their own strings: `addTranslations('zh', { 'English': '中文' })`, then `t('English')`. */
-    i18n: { t, language, addTranslations },
+    i18n: pluginI18n(),
   };
   return { api: Object.freeze(api), disposers };
 }

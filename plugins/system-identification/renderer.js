@@ -236,5 +236,5 @@ export function activate(studio) {
     } };
   } });
   studio.commands.register('open', t('Open System Identification'), () => studio.views.open('view'));
-  studio.ui.addToolbarButton({ title: t('System Identification'), icon: 'chart', run: () => studio.views.open('view') });
+  studio.ui.addToolbarButton({ inMenu: true, title: t('System Identification'), icon: 'chart', run: () => studio.views.open('view') });
 }

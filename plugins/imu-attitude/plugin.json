@@ -1,5 +1,6 @@
 {
   "id": "imu-attitude",
+  "locales": { "zh": { "name": "IMU 姿态", "description": "用三轴角度显示姿态，测量零点漂移。" } },
   "name": "IMU Attitude",
   "version": "1.0.0",
   "apiVersion": 1,

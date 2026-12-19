@@ -313,5 +313,5 @@ export function activate(studio) {
     } else repaint();
   });
   studio.commands.register('open', t('Open Template Configuration'), () => studio.views.open('configuration'));
-  studio.ui.addToolbarButton({ title: t('Template Configuration'), icon: 'settings', run: () => studio.views.open('configuration') });
+  studio.ui.addToolbarButton({ inMenu: true, title: t('Template Configuration'), icon: 'settings', run: () => studio.views.open('configuration') });
 }

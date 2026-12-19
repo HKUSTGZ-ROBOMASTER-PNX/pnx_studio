@@ -1,5 +1,6 @@
 {
   "id": "memory-image",
+  "locales": { "zh": { "name": "内存图像", "description": "查看帧缓冲、相机图像或浮点热力图。" } },
   "name": "Memory Image Viewer",
   "version": "1.0.0",
   "apiVersion": 1,

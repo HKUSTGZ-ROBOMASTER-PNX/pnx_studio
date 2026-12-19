@@ -1,5 +1,6 @@
 {
   "id": "embedded-setup",
+  "locales": { "zh": { "name": "开发环境", "description": "检测与配置编译工具链、CubeMX 和调试工具。" } },
   "name": "Embedded Environment Setup",
   "version": "1.0.0",
   "apiVersion": 1,

@@ -2,6 +2,68 @@
 // Missing entries fall back to English. `{name}` placeholders are interpolated.
 
 const zh = {
+  'Replace existing file?': '覆盖已有文件？', 'Replace': '覆盖',
+  'Already recording or exporting to this CSV file': '该 CSV 正在录制或导出，请选择其他文件。',
+  'Flash and connect': '烧录并连接', 'Connection options': '协议、时钟与调试内核',
+  'VS Code configuration': 'VS Code 调试配置', 'Manual configuration': '手动配置',
+  'Open project': '打开工程', 'Disconnect the current target first.': '请先断开当前目标。',
+  'Build, debug and measure on Cortex-M': 'Cortex-M 编译、调试与波形分析',
+  'Flash': '烧录', 'Tools': '工具',
+  'Toggle editor focus': '切换专注视图',
+  'Reopen closed tab': '重新打开关闭的标签页', 'No recently closed tabs': '没有最近关闭的标签页',
+  'Restore subplot': '恢复关闭的子图',
+  'Quick open': '快速打开', 'Open tabs': '已打开', 'No matches': '无匹配结果',
+  'Find a file, plot, project or @variable': '查找文件、曲线、工程或 @变量',
+  'Enter · Watch    Shift+Enter · Plot': 'Enter 监视　Shift+Enter 绘图',
+  'Open recording': '查看录波', 'Fit recording': '显示整页波形', 'Could not open recording': '无法读取录波文件',
+  'Previous page': '上一页', 'Next page': '下一页', 'Page {n}': '第 {n} 页', '{n} rows': '{n} 行',
+  'Sequence gaps · {n}': '序号中断 {n} 次',
+  'Build': '编译', 'Build and flash': '编译并烧录', 'Build configuration': '编译配置',
+  'Configure': '配置 CMake', 'Refresh build configurations': '重新检测编译配置',
+  'Run project build scripts?': '运行工程编译脚本？',
+  'Build scripts can run local commands. Only build projects you trust.': '编译脚本会执行本机命令，请确认你信任此工程。',
+  'No supported CMake, Make, Ninja or VS Code build task found.': '未找到支持的 CMake、Make、Ninja 或 VS Code 编译任务。',
+  'No ELF found in this output directory. Select the firmware manually.': '此输出目录中没有找到 ELF，请手动选择固件。',
+  'Cancel build': '取消编译', 'Building…': '编译中…', 'Cancelled': '已取消', 'Configured': '配置完成',
+  'Build failed': '编译失败', 'Build succeeded': '编译成功', 'Select': '选择',
+  'Open in VS Code': '在 VS Code 中打开', 'Could not open VS Code': '无法打开 VS Code',
+  'Open source · Ctrl+click for VS Code': '查看源码，按住 Ctrl 单击可在 VS Code 中打开',
+  'Toggle breakpoint': '切换断点', 'Go to line': '跳转到行',
+  'Disassembly': '反汇编', 'Step instruction': '指令单步', 'Instruction address': '指令地址',
+  'Toggle instruction breakpoint': '切换指令断点', 'Open source': '查看源码', 'Copy address': '复制地址',
+  'Follow program counter': '跟随程序计数器', 'Go to address': '跳转到地址',
+  'Enter a 32-bit hexadecimal address.': '请输入 32 位十六进制地址。',
+  'Pause to follow PC or enter an address.': '暂停目标以跟随 PC，或输入指令地址。',
+  'No instructions.': '此处没有可读指令。',
+  'Locals': '局部变量', 'No locals available.': '当前帧没有可用的局部变量。',
+  'No stack frames available.': '无法读取栈帧。',
+  'Replace signal': '替换信号', 'Rename plot': '重命名曲线页', 'Add subplot': '新增子图',
+  'Plot actions': '曲线操作', 'Drag variables here': '可拖入变量或结构体', 'Export': '导出',
+  'Pause plot': '暂停曲线', 'Resume plot': '继续绘制', 'Paused': '已暂停',
+  'Plot paused. Resume to see the new signal.': '曲线已暂停，点击播放可查看新增信号。',
+  'Watching {max} signals. Collapse a group to refresh {n} more.': '已监视 {max} 路，另有 {n} 路未刷新。折叠分组可释放名额。',
+  'Click to show/hide · Right-click to replace': '单击显示或隐藏，右键替换信号',
+  'Choose at most {n} signals per plot.': '单个图最多可添加 {n} 个信号。',
+  'Plot all members': '绘制全部成员', 'Plot on new tab': '在新曲线页绘制',
+  'Plot group on new tab': '在新曲线页绘制此组', 'Copy variable names': '复制变量名',
+  'No enabled signals in this group.': '此组没有已启用的可用信号。',
+  'No symbols in the connected target.': '当前目标没有可用符号。',
+  'Single trigger': '单次触发', 'Arm trigger': '等待触发', 'Rearm trigger': '重新触发',
+  'Measure with A/B cursors': '双游标测量', 'Clear trigger and cursors': '清除触发和游标',
+  'Click to set A': '单击设置游标 A', 'Click to set B': '单击设置游标 B',
+  'Connect and add a visible signal first.': '请先连接并添加可见信号。',
+  'Pre-trigger history': '触发前占比', 'Threshold': '阈值', 'Edge': '触发沿', 'Rising': '上升沿', 'Falling': '下降沿',
+  'Freezes this plot only. The target keeps running.': '仅冻结本页曲线，目标继续运行。',
+  'Shorten the time window or lower the sample rate to fit the buffer.': '超出缓冲区容量，请缩短时间窗或降低采样率。',
+  'Captured': '已捕获', 'Armed': '等待触发', 'Capturing': '采集中',
+
+  'Search or paste variable names': '搜索变量，或粘贴多个变量名', 'Already added': '已全部添加',
+  'Import variables': '导入变量', 'Unmatched ({n}): {names}': '未匹配 {n} 项：{names}',
+  'Showing the first {n}. Narrow your search.': '仅显示前 {n} 项，可继续筛选。',
+
+  'Reset layout': '恢复默认布局', 'Show watch': '显示变量监视', 'Show registers': '显示寄存器',
+  'Cannot sample {count} channels. Limit: {limit}. Remove signals to resume.': '共 {count} 个通道，最多可同时采样 {limit} 个。请移除部分信号。',
+
   'Add': '添加', 'Add signal': '添加信号', 'Add to watch': '加入监视', 'Add variables from Symbols (eye icon) or with +.': '从“符号”中点击眼睛图标或用 + 添加变量。',
   'Address or symbol': '地址或符号', 'Attach, keep running': '附加，保持运行', 'Flash, reset, keep running': '烧录、复位并保持运行', 'Reset, run to main': '复位并运行到 main', 'Flash firmware before starting': '启动前烧录固件', 'Auto (single probe)': '自动（单个探针）', 'Auto refresh': '自动刷新',
   'Auto-scale Y': '自动缩放 Y 轴', 'Breakpoints': '断点', 'Browse…': '浏览…', 'Built-in Rust core (probe-rs)': '内置 Rust 内核（probe-rs）',
@@ -24,7 +86,7 @@ const zh = {
   'Language': '语言', 'Launch': '启动', 'Launch needs a firmware ELF': '启动模式需要固件 ELF', 'Light': '浅色', 'Live': '实时', 'Load SVD…': '加载 SVD…',
   'Load symbols from ELF': '从 ELF 加载符号', 'Load the CMSIS-SVD file of your MCU to browse peripheral registers.': '加载 MCU 的 CMSIS-SVD 文件以浏览外设寄存器。',
   'Loaded {device}: {n} peripherals': '已加载 {device}：{n} 个外设', 'Loading {file}…': '正在加载 {file}…', 'Measured sample rate': '实测采样率', 'Memory': '内存',
-  'Monitor': '监视', 'Monitor-only session: writes are disabled': '只读监视会话：已禁用写入', 'New plot': '新建曲线', 'No .elf/.axf files found in the workspace': '工作区中未找到 .elf/.axf 文件',
+  'Monitor': '监视', 'Monitor-only session: writes are disabled': '只读监视会话：已禁用写入', 'New plot': '新建曲线页', 'No .elf/.axf files found in the workspace': '工作区中未找到 .elf/.axf 文件',
   'No folder opened.': '尚未打开文件夹。', 'No hardware needed — explore every view': '无需硬件，体验全部视图', 'No match': '无匹配', 'No plugins installed.': '未安装插件。',
   'No probe found': '未找到探针', 'No recent folders.': '没有最近的文件夹。', 'No symbols — choose an ELF or connect first': '暂无符号——请先选择 ELF 或连接目标',
   'No viewer for {name}': '无法预览 {name}', 'Not a number': '不是有效数字', 'Not connected': '未连接', 'Not connected.': '未连接。', 'Not found in current symbols': '当前符号中未找到',
@@ -43,7 +105,7 @@ const zh = {
   'Source not found locally: {path}': '本地未找到源文件：{path}', 'Start': '开始', 'Step into': '单步进入', 'Step out': '单步跳出', 'Step over': '单步跳过',
   'Stream variables at up to tens of kHz': '以最高数十 kHz 采样变量', 'Symbols': '符号', 'Symbols come from the firmware ELF (DWARF).': '符号来自固件 ELF（DWARF）。', 'Target chip': '目标芯片',
   'Target halted: {reason}': '目标已暂停：{reason}', 'Target is running.': '目标运行中。', 'Theme': '主题', 'This machine': '本机环境', 'This symbol has no fixed address': '该符号没有固定地址',
-  'Time window': '时间窗口', 'Toggle bottom panel': '切换底部面板', 'Toggle inspector': '切换检查器', 'Toggle sidebar': '切换侧边栏', 'Toggle theme': '切换主题', 'Try the simulated target': '体验模拟目标',
+  'Time window': '时间窗口', 'Toggle bottom panel': '切换底部面板', 'Toggle inspector': '切换右侧栏', 'Toggle sidebar': '切换左侧栏', 'Toggle theme': '切换主题', 'Try the simulated target': '体验模拟目标',
   'Type a command…': '输入命令…', 'Unknown address or symbol: {text}': '未知地址或符号：{text}', 'Versions': '版本', 'Watch': '监视', 'Welcome': '欢迎', 'Window': '窗口',
   'built-in': '内置', 'debug core': '调试内核', 'monitor': '只读', 'not found': '未找到', 'offline': '离线', 'read-only': '只读', 'studio-adapter not found': '未找到 studio-adapter',
   'to connect': '连接', 'unresolved': '未解析', 'user': '用户', '{name} is read-only': '{name} 为只读', '{name} written': '已写入 {name}', '{n} dropped': '丢弃 {n}',
@@ -52,6 +114,8 @@ const zh = {
   'Empty folder': '空文件夹', 'Select a file': '请选择一个文件', 'Up': '上一级', 'File name': '文件名', 'Save as': '另存为', 'Open file': '打开文件', 'Browsing files on {host}': '正在浏览 {host} 上的文件', 'Select folder': '选择此文件夹', 'Open': '打开',
   'Files': '文件', 'Variables': '变量', 'Plots': '曲线', 'Periph.': '外设', 'Add signal to plot': '添加信号到曲线',
   'Add selected ({n})': '添加已选（{n}）', 'Select visible': '全选当前结果', 'Clear selection': '清空选择',
+  'Selected only': '只看已选', 'All variables': '全部变量', 'Filter selection': '筛选已选变量',
+  'Deselect {n} to fit this plot.': '超出此图的信号上限，请取消勾选 {n} 项。',
   'Workspace configuration error': '工作区配置错误',
   'Open plots': '已打开的曲线', 'Adding signals': '如何添加信号', 'No plots yet': '还没有曲线', '{n} signals': '{n} 个信号',
   'In Symbols, hover a variable and click the plot icon': '在「变量」面板中悬停变量，点击曲线图标',
@@ -138,4 +202,21 @@ export function t(text, params) {
 /** Plugins may add translations for their own strings. */
 export function addTranslations(lang, entries) {
   dictionaries[lang] = { ...(dictionaries[lang] || {}), ...entries };
+}
+
+// Plugin vocabulary is local: e.g. “Running” may refer to a motor experiment
+// inside one panel and to the debug target everywhere else.
+export function pluginI18n() {
+  const local = new Map();
+  return {
+    language,
+    addTranslations(lang, entries) { local.set(lang, { ...local.get(lang), ...entries }); },
+    t(text, params) {
+      const dictionary = local.get(active);
+      if (!dictionary || !Object.hasOwn(dictionary, text)) return t(text, params);
+      let out = dictionary[text];
+      if (params) for (const [key, value] of Object.entries(params)) out = out.replaceAll(`{${key}}`, String(value));
+      return out;
+    },
+  };
 }

@@ -1,5 +1,6 @@
 {
   "id": "system-identification",
+  "locales": { "zh": { "name": "云台系统辨识", "description": "分析已有 CSV 或运行 Yaw 轴辨识实验。" } },
   "name": "Gimbal System Identification",
   "version": "1.0.0",
   "apiVersion": 1,
