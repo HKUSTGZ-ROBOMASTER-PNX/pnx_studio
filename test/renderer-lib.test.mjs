@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { highlightLine, escapeHtml } from '../renderer/js/lib/highlight.js';
+import { highlightLine, escapeHtml, SourceHighlighter } from '../renderer/js/lib/highlight.js';
+
+test('virtual source highlighting matches a full pass after out-of-order jumps and eviction', () => {
+  const lines = Array.from({ length: 200 }, () => [
+    'int i = 2; // /* ignored', 'const char *s = "/*";', '/* block', 'still <comment>',
+    '*/ int j = 5; /* more', '*/ int f(void) {}', '#define ANY /*x*/ 42',
+  ]).flat();
+  const syntax = new SourceHighlighter(lines);
+  assert.equal(syntax.cache.size, 0);
+  let open = false;
+  const expected = lines.map(line => {
+    const item = highlightLine(line, open);
+    open = item.inComment;
+    return item.html;
+  });
+  for (let i = lines.length - 1; i >= 0; i--) assert.equal(syntax.html(i), expected[i]);
+  assert.equal(syntax.html(lines.length - 1), expected.at(-1));
+  assert.ok(syntax.cache.size <= 512);
+});
 import { hex, parseNumber, formatValue } from '../renderer/js/lib/dom.js';
 
 test('highlighter tags keywords, numbers, strings and comments', () => {

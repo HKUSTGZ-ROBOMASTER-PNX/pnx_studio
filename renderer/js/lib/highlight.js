@@ -44,3 +44,30 @@ export function highlightLine(line, inComment) {
   html += escapeHtml(line.slice(index));
   return { html: html || ' ', inComment: false };
 }
+
+// Keep one byte of block-comment state per line, plus a small window of
+// highlighted HTML. Jumping into the middle of a large file then costs only
+// the visible lines and a scan for possible multi-line delimiters.
+export class SourceHighlighter {
+  constructor(lines) {
+    this.lines = lines;
+    this.comments = new Uint8Array(lines.length);
+    this.cache = new Map();
+    let open = false;
+    for (let i = 0; i < lines.length; i++) {
+      this.comments[i] = Number(open);
+      // Reuse the tokenizer for ambiguous delimiters in strings and comments.
+      if (lines[i].includes(open ? '*/' : '/*')) open = highlightLine(lines[i], open).inComment;
+    }
+  }
+
+  html(index) {
+    if (!this.cache.has(index)) {
+      if (this.cache.size >= 512) this.cache.delete(this.cache.keys().next().value);
+      const line = this.lines[index];
+      // Minified / generated blobs can contain millions of tokens on one line.
+      this.cache.set(index, line.length > 32768 ? escapeHtml(line) : highlightLine(line, !!this.comments[index]).html);
+    }
+    return this.cache.get(index);
+  }
+}

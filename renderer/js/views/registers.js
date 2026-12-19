@@ -11,6 +11,7 @@ function numeric(value) {
 }
 
 export function createRegisters() {
+  let visible = false, generation = 0;
   let format = 'hex';
   let previous = new Map();
   let current = [];
@@ -42,28 +43,32 @@ export function createRegisters() {
   };
 
   const refresh = async () => {
+    const request = ++generation;
+    if (!visible) return;
     if (!session.connected) { render(); return; }
     try {
       const result = await session.request('studio/coreRegisters');
+      if (request !== generation) return;
       if (session.stopId !== lastStop) { previous = new Map(current.map(item => [item.name, item.value])); lastStop = session.stopId; }
       current = result.registers || [];
       render();
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { if (request === generation) status.textContent = error.message; }
   };
 
   const schedule = () => {
     clearTimeout(autoTimer);
-    if (autoBox.checked && session.connected) autoTimer = setTimeout(async () => { await refresh(); schedule(); }, 500);
+    if (visible && autoBox.checked && session.connected) autoTimer = setTimeout(async () => { await refresh(); schedule(); }, 500);
   };
 
   session.on('stopped', () => setTimeout(refresh, 30));
   session.on('connected', () => { previous.clear(); current = []; refresh(); schedule(); });
-  session.on('status', status => { if (status === 'disconnected') { current = []; render(); } });
+  session.on('status', status => { if (status === 'disconnected' || status === 'connecting') { generation++; clearTimeout(autoTimer); current = []; render(); } });
   render();
   return {
     el: h('div', { class: 'inspector-view' },
       h('div', { class: 'view-toolbar' }, formatSelect, h('label', { class: 'row', title: t('Poll every 500 ms; on some cores registers are only valid while halted') }, autoBox, t('Live')), h('span', { class: 'grow' }), iconButton('refresh', t('Refresh'), refresh, { class: 'small' })),
       status, table),
-    onShow: refresh,
+    onShow: () => { visible = true; refresh(); schedule(); },
+    onHide: () => { visible = false; generation++; clearTimeout(autoTimer); },
   };
 }

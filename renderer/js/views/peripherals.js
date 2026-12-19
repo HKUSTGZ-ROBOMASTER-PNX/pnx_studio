@@ -21,6 +21,7 @@ export function createPeripherals() {
   const values = new Map();       // address -> number
   const changed = new Set();
   let liveTimer = null;
+  let visible = false, generation = 0, loading = false, readId = 0;
 
   const filter = h('input', { type: 'search', placeholder: t('Filter peripherals / registers'), spellcheck: false });
   const header = h('div', { class: 'symbols-source muted' });
@@ -28,45 +29,59 @@ export function createPeripherals() {
   const liveBox = h('input', { type: 'checkbox', onchange: () => schedule() });
 
   async function load(file, { quiet = false } = {}) {
+    const id = ++generation;
+    loading = true;
     try {
       header.textContent = t('Loading {file}…', { file: basename(file) });
-      tree = await host.svd.load(file);
+      const next = await host.svd.load(file);
+      if (id !== generation) return;
+      tree = next;
       svdPath = file;
-      expanded.clear(); openRegs.clear(); values.clear();
-      workspace.saveSettings({ svd: file });
+      expanded.clear(); openRegs.clear(); values.clear(); changed.clear();
+      if (!quiet) workspace.saveSettings({ svd: file });
       render();
       if (!quiet) notify(t('Loaded {device}: {n} peripherals', { device: tree.deviceName, n: tree.peripherals.length }), 'ok');
-    } catch (error) { header.textContent = ''; notify(`${t('SVD load failed')}: ${error.message}`, 'error'); }
+    } catch (error) { if (id === generation) { render(); notify(`${t('SVD load failed')}: ${error.message}`, 'error'); } }
+    finally { if (id === generation) loading = false; }
   }
 
   async function choose(event) {
-    const found = workspace.root ? await host.workspace.findSvds(workspace.root) : [];
-    const browse = async () => { const file = await host.dialog.openFile({ title: t('Choose SVD file'), filters: [{ name: 'CMSIS-SVD', extensions: ['svd', 'xml'] }] }); if (file) load(file); };
+    const anchor = event.currentTarget;
+    const project = workspace.root;
+    const found = project ? await host.workspace.findSvds(project) : [];
+    if (!anchor.isConnected || workspace.root !== project) return;
+    const browse = async () => { const file = await host.dialog.openFile({ title: t('Choose SVD file'), filters: [{ name: 'CMSIS-SVD', extensions: ['svd', 'xml'] }] }); if (file && workspace.root === project) load(file); };
     if (!found.length) { browse(); return; }
-    menu(event.currentTarget, [...found.slice(0, 10).map(file => ({ label: basename(file), icon: 'file', run: () => load(file) })), '-', { label: t('Browse…'), icon: 'folderOpen', run: browse }]);
+    menu(anchor, [...found.slice(0, 10).map(file => ({ label: basename(file), icon: 'file', run: () => load(file) })), '-', { label: t('Browse…'), icon: 'folderOpen', run: browse }]);
   }
 
   async function readPeripheral(peripheral) {
-    if (!session.connected) return;
+    if (!visible || !session.connected || !peripheral) return;
+    const request = readId, source = tree;
     try {
       const result = await session.request('studio/readRegisters', { registers: peripheral.registers.map(reg => ({ id: reg.name, address: reg.address, sizeBits: reg.sizeBits })) });
+      if (request !== readId || tree !== source) return;
       for (const item of result.values || []) {
         const old = values.get(item.address);
         if (old !== undefined && old !== item.value) changed.add(item.address); else changed.delete(item.address);
         values.set(item.address, item.value);
       }
-    } catch (error) { notify(`${peripheral.name}: ${error.message}`, 'error'); }
+    } catch (error) { if (request === readId && source === tree) notify(`${peripheral.name}: ${error.message}`, 'error'); }
   }
 
   async function refreshExpanded() {
-    if (!tree) return;
-    for (const peripheral of tree.peripherals) if (expanded.has(peripheral.name)) await readPeripheral(peripheral);
+    if (!visible || !tree || loading) return;
+    const request = ++readId;
+    for (const peripheral of tree.peripherals) {
+      if (expanded.has(peripheral.name)) await readPeripheral(peripheral);
+      if (request !== readId) return;
+    }
     render();
   }
 
   function schedule() {
     clearTimeout(liveTimer);
-    if (liveBox.checked && session.connected) liveTimer = setTimeout(async () => { await refreshExpanded(); schedule(); }, 500);
+    if (visible && liveBox.checked && session.connected) liveTimer = setTimeout(async () => { await refreshExpanded(); schedule(); }, 500);
   }
 
   async function writeRegister(register, value) {
@@ -159,11 +174,30 @@ export function createPeripherals() {
   filter.addEventListener('input', debounce(render, 120));
   session.on('stopped', () => refreshExpanded());
   session.on('connected', () => { refreshExpanded(); schedule(); });
-  session.on('status', status => { if (status === 'disconnected') { clearTimeout(liveTimer); render(); } });
+  session.on('status', () => {
+    if (session.connected) return;
+    readId++;
+    clearTimeout(liveTimer);
+    values.clear(); changed.clear(); render();
+  });
   bus.on('svd:load', file => load(file));
-  workspace.on('opened', () => { if (workspace.settings.svd) load(workspace.settings.svd, { quiet: true }); });
+  workspace.on('opened', () => {
+    readId++; generation++;
+    tree = svdPath = null;
+    loading = false;
+    expanded.clear(); openRegs.clear(); values.clear(); changed.clear();
+    render();
+    if (visible && workspace.settings.svd) load(workspace.settings.svd, { quiet: true });
+  });
   render();
   return {
+    onShow: () => {
+      visible = true;
+      if (!tree && !loading && workspace.settings.svd) load(workspace.settings.svd, { quiet: true });
+      else refreshExpanded();
+      schedule();
+    },
+    onHide: () => { visible = false; readId++; clearTimeout(liveTimer); },
     el: h('div', { class: 'peripherals' }, h('div', { class: 'pane-search' }, filter), h('div', { class: 'row pane-sub' }, header, h('span', { class: 'grow' }), h('label', { class: 'row muted', title: t('Re-read expanded peripherals every 500 ms') }, liveBox, t('Live'))), body),
     actions: [iconButton('chip', t('Load SVD…'), choose, { class: 'small' }), iconButton('refresh', t('Read expanded'), refreshExpanded, { class: 'small' })],
   };

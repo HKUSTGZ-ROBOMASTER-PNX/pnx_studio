@@ -12,6 +12,7 @@ export function createMemory() {
   const autoBox = h('input', { type: 'checkbox' });
   const dump = h('div', { class: 'hexdump mono' });
   let previous = null, previousAddress = null, timer = null;
+  let visible = false, generation = 0;
 
   const resolveAddress = () => {
     const text = addressInput.value.trim();
@@ -39,28 +40,45 @@ export function createMemory() {
   };
 
   const read = async () => {
+    const request = ++generation;
     clearTimeout(timer);
+    if (!visible) return;
     if (!session.connected) { dump.replaceChildren(h('div', { class: 'tree-msg muted' }, t('Connect to read memory.'))); return; }
     try {
       const address = resolveAddress();
       const length = Math.max(16, Math.min(65536, Number(lengthInput.value) || 256));
       const bytes = await session.readMemory(address, length);
+      if (request !== generation) return;
       render(address, bytes);
       previous = bytes; previousAddress = address;
-    } catch (error) { dump.replaceChildren(h('div', { class: 'tree-msg err-text' }, error.message)); }
+    } catch (error) {
+      if (request !== generation) return;
+      previous = null;
+      dump.replaceChildren(h('div', { class: 'tree-msg err-text' }, error.message));
+    }
     if (autoBox.checked) timer = setTimeout(read, 500);
   };
 
   addressInput.addEventListener('keydown', event => { if (event.key === 'Enter') read(); });
   groupSelect.addEventListener('change', () => previous && render(previousAddress, previous));
   autoBox.addEventListener('change', read);
-  session.on('stopped', () => { if (dump.isConnected) read(); });
+  session.on('stopped', read);
+  session.on('connected', read);
+  session.on('status', () => {
+    if (session.connected) return;
+    generation++;
+    clearTimeout(timer);
+    previous = previousAddress = null;
+    dump.replaceChildren();
+    if (visible) read();
+  });
   bus.on('memory:show', ({ address, length }) => {
     if (address == null) { notify(t('This symbol has no fixed address'), 'warn'); return; }
     addressInput.value = hex(address);
     if (length) lengthInput.value = Math.max(16, Math.ceil(length / 16) * 16);
+    const wasVisible = visible;
     workbench.panel.activate('memory');
-    read();
+    if (wasVisible) read();
   });
 
   return {
@@ -69,6 +87,7 @@ export function createMemory() {
         h('label', { class: 'row' }, autoBox, t('Auto refresh')), h('span', { class: 'grow' }),
         iconButton('download', t('Copy as hex'), () => previous && navigator.clipboard.writeText(Array.from(previous, b => b.toString(16).padStart(2, '0')).join(' ')), { class: 'small' })),
       dump),
-    onShow: () => { if (session.connected && !previous) read(); },
+    onShow: () => { if (!visible) { visible = true; read(); } },
+    onHide: () => { visible = false; generation++; clearTimeout(timer); },
   };
 }

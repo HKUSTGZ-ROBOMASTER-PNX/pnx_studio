@@ -122,6 +122,7 @@
 .code-line .gutter.bp::before { content: ""; position: absolute; left: 6px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--bp); opacity: 1; }
 .code-line .gutter.bp.unverified::before { background: transparent; border: 1.5px solid var(--bp); box-sizing: border-box; }
 .code-line .text { padding-left: 6px; user-select: text; color: var(--fg-1); }
+.code-line.selected { background: var(--accent-soft); }
 .code-line.pc { background: var(--pc-line); box-shadow: inset 2px 0 0 var(--pc-mark); }
 .code-line.pc .gutter { background: color-mix(in srgb, var(--pc-mark) 14%, var(--bg-1)); color: var(--pc-mark); }
 .code-line.pc .gutter::after { content: "▶"; position: absolute; right: 2px; color: var(--pc-mark); font-size: 10px; }
@@ -229,6 +230,16 @@
 .console-out .log.input { color: var(--accent); }
 .console-out .log.result { color: var(--fg-0); }
 .console-out .log.meta { color: var(--fg-3); }
+.build-toolbar { padding: 4px 8px; gap: 4px; flex-wrap: nowrap; overflow-x: auto; }
+.build-toolbar select { width: clamp(120px, 30%, 330px); min-width: 100px; }
+.build-toolbar button { flex: none; }
+.build-status { max-width: 50%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.build-status[data-kind=ok] { color: var(--ok); }
+.build-status[data-kind=error] { color: var(--err); }
+.build-status[data-kind=busy] { color: var(--accent); }
+.build-log [role=link] { cursor: pointer; }
+.build-log [role=link]:hover { text-decoration: underline; background: var(--bg-3); }
+.command-preview { margin: 0 0 10px; background: var(--bg-0); padding: 10px; border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .console-input { padding: 5px 10px; border-top: 1px solid var(--line); background: var(--bg-0); }
 .console-input input { border: 0; background: transparent; }
 .console-input .prompt { color: var(--accent); }
