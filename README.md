@@ -1,41 +1,46 @@
 # PNX Studio
 
-嵌入式调试工作台：Electron 界面 + Rust 探针内核，通过 **DAPLink / CMSIS-DAP** 与 **ST-Link** 连接 Cortex-M 目标，提供寄存器查看、实时曲线和源码级单步调试。支持 Windows、macOS、Linux 与 WSL 2。
+面向 Cortex-M 的嵌入式调试工作台，支持从工程编译、烧录和源码调试，到多通道采样、触发捕获和离线录波分析。桌面窗口使用 Electron，浏览器模式共用同一套界面和 Rust 探针内核。支持 Windows、macOS、Linux 和 WSL 2。
 
-通用功能由核心提供，PnX STM32 模板配置和云台系统辨识等功能通过内置插件扩展。Rust 探针内核使用 probe-rs 0.31 和 CMSIS-DAP 批量传输补丁。
+**第一次使用**可以在欢迎页选择“体验模拟目标”，直接查看 37 Hz 和 11 Hz 波形。连接实板、复用 VS Code 配置、导入变量和排查采样问题请看[工作流与验证指南](docs/WORKFLOWS.md)。
 
-![模拟目标采样后的曲线与变量监视（已暂停）](docs/screenshots/streaming.png)
+![同步子图、触发时刻、A/B 测量和分组监视](docs/screenshots/streaming.png)
 
-![模拟目标的调试、寄存器与内存图像](docs/screenshots/debugging.png)
+## 常用操作
 
-## 功能
-
-| 区域 | 功能 |
+| 想做什么 | 操作 |
 | --- | --- |
-| 连接 | 扫描探针（CMSIS-DAP / DAPLink / ST-Link / J-Link），芯片型号自动补全（probe-rs 内置全部目标），SWD/JTAG、时钟、复位下连接；三种模式：**调试**（可选先烧录 → 复位 → 保持运行；不勾选烧录则附加不打断运行）、**启动**（可选先烧录 → 复位 → 运行到 `main`）、**监视**（只读采样，绝不暂停或写入目标）；镜像未变化时自动跳过擦写；会话中点击“烧录”会重启会话再烧录，暂停状态下也能烧录新固件并重新加载符号；内置**模拟目标**，无硬件也能体验主要调试视图 |
-| 寄存器 | 内核寄存器 R0–R12/SP/LR/PC/xPSR/MSP/PSP/特殊寄存器，单步后高亮变化，xPSR 标志位解码，Hex/Dec/Bin 切换，可选实时轮询 |
-| 外设 | 加载 CMSIS-SVD，按外设/寄存器筛选，读取并按位域解码，位图显示，双击编辑寄存器或位域（读-改-写），1 位字段双击翻转 |
-| 曲线 | 从 ELF 的 DWARF 中选择全局变量，最高数十 kHz 流式采样；点击图例中的色条更改曲线颜色；同一页内可放多个曲线并拖动排布（拖到边缘拆分、拖到中间交换、拖动分隔条调整大小，网格/堆叠/并排预设），同步时间轴时作为子图（subplot）显示：只有最底部显示时间轴、子图工具栏收起为悬停按钮，暂停/时间窗/采样率在画布工具栏统一设置，整体导出为一个 CSV（统一时间列）和一张 PNG；多曲线页、拖拽添加、min/max 抽稀保证尖峰可见、十字光标读数、滚轮缩放时间窗、Shift+滚轮缩放 Y、拖动回看、暂停、CSV/PNG 导出 |
-| 调试 | 继续/暂停/单步跳过/进入/跳出/复位；源码视图（大文件虚拟滚动、语法高亮、行号区断点、PC 行标记、暂停时悬停求值）；调用栈；DWARF 路径与本地工程路径自动对应（编译机路径不同也能找到源文件） |
-| 监视 / 内存 / 控制台 | 变量监视（双击写入，可直接添加结构体/数组并展开成员；变量分组，可按分组或单个变量暂停采样而保留在列表中，行可在分组间拖动）、内存十六进制视图（8/16/32 位、变化高亮、自动刷新）、表达式求值控制台 |
-| 体验 | 7 种颜色主题（Embedded 深色/浅色、VS Code Dark/Light Modern、GitHub Dark / Dark Dimmed / Light，设置中预览切换，工具栏按钮在同系列深浅间切换），中英文界面，命令面板 `Ctrl/Cmd+Shift+P`，可调整布局并记忆，工作区级配置（连接参数、曲线、监视、SVD）自动保存 |
+| 快速切换 | `Ctrl+P` 搜索文件、曲线页或最近工程。输入 `main.c:42` 跳到指定行，输入 `@imu.roll` 后按 `Enter` 加入监视、`Shift+Enter` 加到曲线。 |
+| 编译与烧录 | `Ctrl+Shift+B` 或 `F7` 编译，`Shift+F7` 编译并检查待烧录的目标和镜像。支持 CMake Presets、Make、Ninja 和部分 VS Code 任务。点击编译诊断定位源码。 |
+| 连接芯片 | 使用 CMSIS-DAP、DAPLink、ST-Link 或 J-Link。调试模式可以附加到已有程序，启动模式复位并运行到 `main`，监视模式仅允许只读操作。SWD/JTAG、时钟及复位下连接在连接选项里。 |
+| 加变量 | 直接点击曲线里的“添加信号”或“+ 信号”。可搜索、跨筛选多选、粘贴名称、导入 TXT / CSV / TSV / JSON，也可从变量树和监视组拖入。右击图例可替换信号。 |
+| 观察波形 | 选择 50 Hz 至 50 kHz 的请求速率与 1 ms 至 120 s 的时间窗。支持多子图、拖动分屏、同步缩放、单次边沿触发、A/B 游标、CSV 与 PNG 导出。实际速率和保留时长受设备与通道数限制。 |
+| 调试 | `F5` 连接或继续，`F6` 暂停，`F9` 切换源码断点，`F10` / `F11` / `Shift+F11` 跳过、进入、跳出，`Shift+F5` 断开。可查看调用栈、局部变量、Thumb 反汇编和指令断点。 |
+| 看运行状态 | 分组监视、变量回写、内核寄存器、xPSR 标志、SVD 外设位域、8/16/32 位内存、表达式控制台。隐藏检查器会停止相应轮询。 |
+| 恢复视图 | 右上角可切换左栏、底栏、右栏，对应 `Ctrl+B`、`Ctrl+J`、`Ctrl+Alt+B`。`Ctrl+Alt+Enter` 临时专注。`Ctrl+Shift+T` 恢复误关的标签页。`Ctrl+Shift+P` 打开命令面板，可搜索“恢复默认布局”。 |
 
-内置插件：
+![调试、内存图像和寄存器变化](docs/screenshots/debugging.png)
 
-- **Memory Image Viewer**：把目标 RAM 中的帧缓冲（摄像头、显示屏、传感器阵列）按 GRAY8 / RGB565 / RGB888 / RGBA8888 / 1-bit / float32 热力图绘制成图像，可实时刷新、导出 PNG。
-- **IMU Attitude**（顶部工具栏立方体图标打开）：手动选择 Roll / Pitch / Yaw 变量（可自动识别），按传感器轴映射（默认前 X、左 Y、上 Z，可调）显示 3D 姿态；开始采样时记录初始位姿作为参考，实时显示各轴 Δ、零漂速率（°/min，最小二乘拟合）和漂移曲线，可随时重新记录零点。模拟目标自带 `imu` 结构体用于体验。
-- **CSV Recorder**：在“录制”面板中选择要录制的变量（+ 添加或从「变量」/「监视」拖入），录制器自行保持这些变量的采样并只写这些列；不选则录制所有正在采样的通道。在主进程中直接写入 CSV 文件，长时间记录不占用窗口内存。
-- **High-speed Acquisition**：通过当前调试会话批量读取 MCU SRAM 覆盖式 Ring Buffer，支持 Phase 1 整数测试流以及紧凑的 DWT 时间戳 + 多通道 float32 流；在主进程中双读生产计数、检查覆盖、重建时间轴并持续写入 CSV。紧凑模式的 CSV sequence 由读取游标推算。不会创建第二个探针连接，也不会 Halt、Reset 或写入目标。协议、STM32H723 模板与实机流程见 [docs/HIGH_SPEED_ACQUISITION.md](docs/HIGH_SPEED_ACQUISITION.md)。
-- **PnX Template Configuration**：打开 PnX STM32 模板工程后，点击工具栏的模板配置按钮或在命令面板运行“打开模板配置”，按模块和板卡编辑 `configs/user_config.json`。板卡资源从工程中的板级定义读取；保存时检查参数、资源冲突及文件是否被外部修改，并保留未知字段。保存只更新 JSON，构建工程时会重新生成配置头文件；也可在工程目录执行 `cmake -P configs/scripts/generate_config.cmake`。模板脚本是最终校验依据。
-- **Gimbal System Identification**：在命令面板运行“打开系统辨识”，或通过工具栏进入。插件支持分析已有的 Auto-ID V1 `raw.csv`，也支持选择串口和新的输出文件，启动 Yaw 轴实验；在线模式需要目标固件实现 `AUTO_ID_START` / `AUTO_ID_ABORT` 协议，默认 921600 波特，PnX STM32 模板默认不包含该协议。实验会驱动云台运动约 40 秒；中止按钮和关闭视图都会请求固件停止，不能代替急停。原始数据保存在选定的 CSV 中；收到实验元数据后，将其保存在 `<CSV 文件路径>.meta.json`，辨识结果可导出为 JSON。插件使用电流**指令**和角速度拟合一阶模型及延迟，并展示拟合度、饱和与丢样信息。只有提供经过标定、带符号的力矩/指令换算系数时才计算 J 和 B。没有元数据的离线文件使用 V1 默认的 40 秒时长和 20% 基线比例，丢样数未知。插件针对参考工程的 Yaw V1 格式，在线实验尚未实机验证。
+## 内置工具
 
-模板工程的板卡资源配置：
+点击顶部“工具”、左侧“插件”中的工具名称或使用命令面板即可打开相应视图。
+
+- **CSV 录制**支持独立选取变量或记录开始时已采样的通道。主进程按时间合并不同速率的批次。停止后点“查看录波”直接回看。
+- **高速采集**通过当前会话批量读取 SRAM 环形缓冲区，支持整数测试流及带 DWT 时间戳的多通道 float32 流。选“体验模拟目标”即可试用双通道采集、预览和回看。实板需要对应固件，详见 [STM32H723 模板与实机流程](docs/HIGH_SPEED_ACQUISITION.md)。
+- **内存图像**按地址或符号查看 RAM 帧缓冲，支持 GRAY8、RGB565、RGB888、RGBA8888、单色及 float32 热力图。支持定时刷新、适应窗口和导出 PNG。
+- **IMU 姿态**可配置 Roll、Pitch、Yaw 和轴映射，显示相对姿态、漂移曲线与零漂速率。模拟目标提供 `imu` 结构体。
+- **PnX 模板配置**编辑 `configs/user_config.json`，校验板卡资源、模块冲突及文件外部修改并保留未知字段。构建时重新生成配置头，也可在工程中运行 `cmake -P configs/scripts/generate_config.cmake`。
+- **云台系统辨识**支持分析 Auto-ID V1 的 `raw.csv`，或用串口启动 Yaw 轴实验。在线实验要求固件实现 `AUTO_ID_START` / `AUTO_ID_ABORT`，默认 921600 波特，PnX STM32 模板默认不包含该协议。实验会驱动云台约 40 秒，中止按钮和关闭视图会请求固件停止，不能替代急停。原始数据和元数据保存在选定文件及其 `.meta.json` 旁文件中。使用电流指令与角速度拟合一阶模型及延迟，仅提供带符号的标定换算系数时计算 J、B。旧文件无元数据时按 40 秒和 20% 基线分析，丢样数未知。在线实验尚未经过本轮实机验证。
+- **开发环境**可扫描和配置工具链，具体操作见下文。
+
+<details>
+<summary>查看模板配置与离线辨识示例</summary>
 
 ![PnX STM32 模板的图形化配置](docs/screenshots/template-config.png)
 
-使用已有采样数据进行离线辨识：
-
 ![云台系统辨识的离线拟合结果](docs/screenshots/system-identification.png)
+
+</details>
 
 ## 架构
 
@@ -78,10 +83,11 @@
 需要 Node.js 20+ 与 Rust（stable，≥ 1.85）。
 
 ```sh
-npm install
+npm ci
 npm run build:native   # 编译 Rust 内核并放到 bin/<platform>-<arch>/
 npm start              # 启动；npm run start:mock 启动后自动连接模拟目标
 npm test               # Node 测试（含对真实 studio-adapter 的端到端模拟会话）
+npm run bench:sampling # 独立模拟采样基准，加 -- --mixed 可切换为快慢两组
 cargo test --manifest-path native/Cargo.toml --workspace --exclude probe-rs
 ```
 
@@ -90,6 +96,7 @@ cargo test --manifest-path native/Cargo.toml --workspace --exclude probe-rs
 ```sh
 node scripts/smoke.mjs scripts/smoke/streaming.js out.png
 node scripts/smoke.mjs scripts/smoke/debugging.js out.png
+node scripts/smoke.mjs scripts/smoke/workbench.js out.png --lang zh
 ```
 
 ### 浏览器模式（命令行启动，浏览器渲染）
@@ -132,7 +139,13 @@ Windows 版直接使用 Windows 的 USB 栈访问探针，无需 usbipd；工程
 
 Windows NSIS 安装器提供插件选择页；未选中的内置插件不会安装，更新时保留选择。若之后需要添加未安装的插件，可重新运行安装器并勾选。ZIP、DMG 和 AppImage 包含全部内置插件；插件面板可启用或禁用已安装的插件。
 
-在欢迎页点击“检查更新”可查询 GitHub Release，下载当前平台的最新稳定版并校验 SHA-256。已注册的 Windows NSIS 安装可在断开目标后从界面启动更新；ZIP、WSL 脚本安装、macOS、Linux 和浏览器模式会显示下载的文件，需按对应平台方式安装。内置插件随程序发布更新，用户插件不会被覆盖，也不会单独检查更新。
+### 检查更新
+
+在欢迎页、设置或 `Ctrl+Shift+P` 命令面板选择“检查更新”。程序查询 [GitHub 正式发布版](https://github.com/HKUSTGZ-ROBOMASTER-PNX/pnx_studio/releases/latest)，仅在有更新版本时提供下载。关闭弹窗后下载继续，在同一次运行中重新打开可以查看进度、取消下载或找到已校验的文件。安装包须通过 SHA-256 校验。
+
+已注册的 Windows 用户级 NSIS 安装可在保存工作并断开目标后选择“安装并退出”。ZIP、WSL 脚本安装、macOS、Linux 和浏览器模式需要手动处理下载的文件。Linux 版下载的 AppImage 已设为当前用户可执行。内置插件随程序更新，用户插件不会被覆盖。
+
+若旧版（含 `v2.1.0`）检查时出现 `HTTP 415`，需手动安装包含修复的新构建一次。只推送分支或生成 Actions 产物不会触发客户端更新。
 
 ### 发布 GitHub Release
 
@@ -150,12 +163,14 @@ Windows NSIS 安装器提供插件选择页；未选中的内置插件不会安�
 
 ## 已知限制
 
-- 调用栈目前只返回当前帧（PC 对应的源码行），尚未做栈回溯；局部变量视图尚未实现，悬停/控制台求值支持全局变量及其表达式。
-- 反汇编请求目前是占位实现。
+- 栈回溯、局部变量和源码单步依赖匹配的 ELF 与 DWARF。缺少信息时回退到 PC 或指令单步，优化掉的局部变量可能无法读取。悬停及控制台求值面向全局变量和表达式。
+- 反汇编基于目标内存中的 Cortex-M Thumb 指令。当前没有 ETM 指令追踪，也不要求或实现 FreeMASTER 固件协议。
+- 编译使用本机工具链，工程脚本可执行本机命令。请先检查预览，仅编译可信工程。打开目录和导入符号不会自动编译或烧录。
 - 探针内核沿用 pnx_studio：其 ST-Link 与 CMSIS-DAP 只读采样曾在 Windows 实板上验证；烧录、单步等调试控制，以及 macOS / Linux / WSL 上的实板连接，在本仓库中尚未经过硬件验证。本仓库的自动测试使用模拟后端。
 - 插件与应用同权限运行（与 VS Code 扩展相同的信任模型），请只安装可信插件。
 
 界面字体 Inter、JetBrains Mono 与 Noto Sans SC 以 SIL OFL 1.1 授权随应用分发，见 `renderer/fonts/LICENSE-*.txt`。
+反汇编使用 Capstone 的 ARM 后端，相关许可随应用分发，见 [assets/licenses](assets/licenses)。
 
 ## 嵌入式环境配置插件
 
