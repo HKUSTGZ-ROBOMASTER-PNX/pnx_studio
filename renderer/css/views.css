@@ -195,6 +195,12 @@
 .hex-row .ascii { color: var(--fg-2); }
 
 /* ---------------------------------------------------------------- welcome */
+.update-state { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.update-state progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.update-state progress[value] { appearance: none; }
+.update-state progress[value]::-webkit-progress-bar { background: var(--bg-4); border-radius: 4px; }
+.update-state progress[value]::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+.update-state code { padding: 8px 10px; font-size: 12px; background: var(--bg-1); border-radius: 6px; user-select: text; }
 .welcome { flex: 1; overflow: auto; }
 .welcome { background: radial-gradient(900px 420px at 10% -10%, color-mix(in srgb, var(--brand-a) 9%, transparent), transparent 60%), radial-gradient(700px 380px at 95% 0%, color-mix(in srgb, var(--brand-b) 8%, transparent), transparent 60%); }
 .welcome-inner { max-width: 1000px; margin: 0 auto; padding: 56px 40px; }

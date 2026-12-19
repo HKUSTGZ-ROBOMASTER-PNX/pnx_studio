@@ -16,6 +16,7 @@ import { createCallStack } from './views/callstack.js';
 import { createConsole } from './views/console.js';
 import { createMemory } from './views/memory.js';
 import { createWelcome } from './views/welcome.js';
+import { checkUpdates } from './views/update.js';
 import { createPluginsView } from './views/plugins.js';
 import { openPalette } from './views/palette.js';
 import { THEMES, applyTheme, currentTheme, toggleTheme, restoreTheme } from './themes.js';
@@ -53,7 +54,10 @@ function openSettings(hostInfo) {
       h('label', { class: 'field' }, h('span', null, t('Language')), lang),
       h('div', { class: 'field' }, h('span', null, t('Data folder')), h('code', { class: 'mono muted path' }, hostInfo.userData)),
       h('div', { class: 'field' }, h('span', null, t('Rust core')), h('code', { class: 'mono muted path' }, hostInfo.adapter || t('not found'))),
-      h('div', { class: 'field' }, h('span', null, t('Versions')), h('span', { class: 'muted' }, `Embedded Studio ${hostInfo.version} · Electron ${hostInfo.electron} · ${hostInfo.kind}/${hostInfo.arch}`)),
+      h('div', { class: 'row' },
+        h('div', { class: 'field grow' }, h('span', null, t('Versions')),
+          h('span', { class: 'muted' }, [`Embedded Studio ${hostInfo.version}`, hostInfo.electron ? `Electron ${hostInfo.electron}` : 'Web', `${hostInfo.kind}/${hostInfo.arch}`].join(' · '))),
+        h('button', { class: 'btn small', onclick: () => checkUpdates(hostInfo) }, icon('refresh'), t('Check for updates'))),
     ],
     footer: [h('button', { class: 'btn primary', onclick: () => {
       const changedLanguage = lang.value !== (localStorage.getItem('studio.language') || 'auto');
@@ -103,6 +107,7 @@ function registerCoreCommands(hostInfo) {
     ['studio.toggleTheme', t('Toggle theme'), toggleTheme],
     ...THEMES.map(theme => [`studio.theme.${theme.id}`, `${t('Color theme')}: ${theme.label}`, () => applyTheme(theme.id)]),
     ['studio.settings', t('Settings'), () => openSettings(hostInfo)],
+    ['studio.checkUpdates', t('Check for updates'), () => checkUpdates(hostInfo)],
     ['studio.reload', t('Reload window'), () => host.reload()],
   ];
   for (const [id, title, run] of commands) registerCommand(id, title, run);

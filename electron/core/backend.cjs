@@ -28,7 +28,10 @@ const { createUpdater } = require('./update.cjs');
  * @param {boolean} [host.startMock]
  */
 function createBackend(host) {
-  const updater = createUpdater({ version: host.version, userData: host.userData });
+  const updater = createUpdater({
+    version: host.version, userData: host.userData,
+    onProgress: progress => host.send('update:progress', progress),
+  });
   const settingsFile = path.join(host.userData, 'settings.json');
   let settings = {};
   const loadSettings = () => { try { settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { settings = {}; } };
@@ -181,7 +184,8 @@ function createBackend(host) {
     'settings:set': patch => { settings = { ...settings, ...patch }; saveSettings(); return settings; },
     'update:check': () => updater.check(),
     'update:download': () => updater.download(),
-    'update:show': () => host.showItem(updater.downloaded()),
+    'update:cancel': () => updater.cancel(),
+    'update:show': async () => host.showItem(await updater.verified()),
     'update:apply': async () => {
       if (session) throw new Error('Disconnect the target before installing an update');
       if (!host.applyUpdate) throw new Error('Automatic installation is not available on this platform');
@@ -252,7 +256,7 @@ function createBackend(host) {
     loadPlugins,
     settings: () => settings,
     saveSettings: patch => { settings = { ...settings, ...patch }; saveSettings(); },
-    shutdown: () => Promise.allSettled([stopSession(), plugins.deactivateAll()]),
+    shutdown: () => Promise.allSettled([updater.cancel(), stopSession(), plugins.deactivateAll()]),
   };
 }
 
