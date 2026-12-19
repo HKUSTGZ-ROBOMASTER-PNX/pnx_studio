@@ -6,6 +6,41 @@ export const split = (dir, children) => ({ type: 'split', dir, sizes: children.m
 
 export function panesOf(node) { return node.type === 'leaf' ? [node.pane] : node.children.flatMap(panesOf); }
 
+// Layout and per-pane settings may get out of sync in an older or manually
+// edited project. Keep each usable pane once, including orphaned signal lists.
+export function restoreLayout(node, saved = []) {
+  const seen = new Set();
+  function take(id) {
+    if (typeof id !== 'string' || !id.trim() || seen.has(id)) return null;
+    seen.add(id);
+    return leaf(id);
+  }
+  function visit(value, depth) {
+    if (value?.type === 'leaf') return take(value.pane);
+    if (depth >= 64 || value?.type !== 'split' || !Array.isArray(value.children)) return null;
+    const children = [], sizes = [];
+    value.children.forEach((child, index) => {
+      const pane = visit(child, depth + 1);
+      if (pane) { children.push(pane); sizes.push(value.sizes?.[index]); }
+    });
+    if (children.length < 2) return children[0] || null;
+    const result = split(value.dir === 'row' ? 'row' : 'column', children);
+    if (sizes.every(size => Number.isFinite(size) && size > 0)) {
+      const total = sizes.reduce((sum, size) => sum + size, 0);
+      if (Number.isFinite(total) && sizes.every(size => size / total > 0)) {
+        result.sizes = Math.abs(total - 1) < 1e-12 ? sizes : sizes.map(size => size / total);
+      }
+    }
+    return result;
+  }
+  const layout = visit(node, 0);
+  const missing = [];
+  for (const id of saved) if (take(id)) missing.push(id);
+  if (!missing.length) return layout;
+  const extra = presetLayout(missing, 'grid');
+  return layout ? split('column', [layout, extra]) : extra;
+}
+
 /** The tree without `pane`; a split left with one child collapses into it. */
 export function removePane(node, pane) {
   if (node.type === 'leaf') return node.pane === pane ? null : node;
@@ -43,7 +78,7 @@ export function swapPanes(node, a, b) {
 export function presetLayout(panes, preset) {
   if (panes.length === 1) return leaf(panes[0]);
   if (preset === 'stack') return split('column', panes.map(leaf));
-  if (preset === 'side') return split('row', panes.map(leaf));
+  if (preset === 'side' || panes.length === 2) return split('row', panes.map(leaf));
   const columns = Math.ceil(Math.sqrt(panes.length));
   const rows = [];
   for (let i = 0; i < panes.length; i += columns) rows.push(panes.slice(i, i + columns));

@@ -7,11 +7,12 @@ import { h, icon, iconButton, cssVar, basename } from '../lib/dom.js';
 import { bus } from '../lib/emitter.js';
 import { session } from '../session.js';
 import { workspace } from '../workspace.js';
-import { workbench, menu, notify } from '../shell.js';
-import { PlotView, WINDOWS, RATES } from './plot.js';
-import { channelsToCsv } from '../lib/csv.js';
+import { workbench, menu, notify, modal } from '../shell.js';
+import { PlotView, WINDOWS, RATES, windowLabel, updateWindowSelect } from './plot.js';
+import { ScopeTools } from './scope-tools.js';
+import { exportSignals } from './plot-export.js';
 import { t } from '../i18n.js';
-import { leaf, panesOf, removePane, insertPane, swapPanes, presetLayout, equalize } from '../lib/layout-tree.js';
+import { leaf, panesOf, restoreLayout, removePane, insertPane, swapPanes, presetLayout, equalize } from '../lib/layout-tree.js';
 
 const PANE_MIME = 'application/x-studio-plot-pane';
 const MIN_SIZE = 0.08; // smallest share of a split a gutter drag may leave
@@ -28,9 +29,11 @@ function dropZone(event, rect) {
 
 /** Board settings, upgrading a single plot saved by earlier versions. */
 function normalizeConfig(config = {}) {
-  if (config.layout) return config;
+  const panes = config?.panes;
+  const layout = restoreLayout(config?.layout, panes && typeof panes === 'object' && !Array.isArray(panes) ? Object.keys(panes) : []);
+  if (layout) return { ...config, layout };
   const pane = newPaneId();
-  return { linked: true, layout: leaf(pane), panes: { [pane]: { windowSec: config.windowSec, rate: config.rate, traces: config.traces || [] } } };
+  return { linked: true, layout: leaf(pane), panes: { [pane]: config } };
 }
 
 // ---------------------------------------------------------------- board
@@ -38,44 +41,58 @@ export class PlotBoard {
   constructor(id, config) {
     const settings = normalizeConfig(config);
     this.id = id;
+    this.temporary = !!config?.temporary;
+    this.title = config?.title;
     this.linked = settings.linked !== false;
     this.layout = settings.layout;
     this.clock = { t0: null, latest: 0 };
     this.plots = new Map();  // pane -> PlotView
+    this.closedPanes = [];
     this.paneEls = new Map();
     this.ready = false;
 
-    this.linkButton = h('button', { class: `btn small ghost${this.linked ? ' active' : ''}`, title: t('Pan, zoom, pause and the crosshair follow across plots'), onclick: () => this.setLinked(!this.linked) }, icon('link'), t('Sync time axes'));
+    this.scope = new ScopeTools(this);
+    this.linkButton = iconButton('link', t('Sync time axes'), () => this.setLinked(!this.linked));
+    this.signalButton = h('button', { class: 'btn small add-signal', title: t('Add signal'), onclick: event => this.focusedPlot().choose(event.currentTarget) }, icon('plus'), h('span', null, t('Signal')));
     // Shared controls while linked.
     this.pauseButton = iconButton('pause', `${t('Pause')} (Space)`, () => { const plot = this.focusedPlot(); plot.setPaused(!plot.paused); });
     this.windowSelect = h('select', { title: t('Time window'), onchange: event => {
-      const plot = this.focusedPlot();
-      plot.applyView({ windowSec: Number(event.target.value), paused: plot.paused, viewEnd: plot.viewEnd });
-      this.syncView(plot);
-      this.persist();
-    } }, WINDOWS.map(value => h('option', { value }, `${value}s`)));
-    this.rateSelect = h('select', { title: t('Requested sample rate'), onchange: event => { for (const plot of this.plots.values()) plot.setRate(Number(event.target.value)); } },
-      RATES.map(value => h('option', { value }, value >= 1000 ? `${value / 1000} kHz` : `${value} Hz`)));
+      this.focusedPlot().setWindow(Number(event.target.value));
+    } }, WINDOWS.map(value => h('option', { value }, windowLabel(value))));
+    this.rateSelect = h('select', { title: t('Requested sample rate'), onchange: event => {
+      if (this.scope.trigger) this.scope.reset();
+      this.applyRate(Number(event.target.value));
+    } }, RATES.map(value => h('option', { value }, value >= 1000 ? `${value / 1000} kHz` : `${value} Hz`)));
     this.sharedTools = h('div', { class: 'row board-shared' },
-      h('div', { class: 'sep' }), this.pauseButton, iconButton('refresh', t('Clear data'), () => this.clearAll()),
-      this.windowSelect, this.rateSelect,
-      h('div', { class: 'sep' }),
-      iconButton('download', t('Export all plots as one CSV'), () => this.exportCsv()),
-      iconButton('image', t('Export the board as one PNG'), () => this.exportPng()));
+      this.pauseButton, this.windowSelect, this.rateSelect,
+      this.scope.triggerButton, this.scope.cursorButton);
     this.body = h('div', { class: 'board-body' });
     this.el = h('div', { class: 'plot-board' },
       h('div', { class: 'view-toolbar board-toolbar' },
-        h('button', { class: 'btn small', onclick: () => this.addPane() }, icon('chartAdd'), t('Add plot')),
-        h('button', { class: 'btn small ghost', onclick: event => this.layoutMenu(event.currentTarget) }, icon('layout'), t('Layout'), icon('chevronDown')),
+        this.signalButton, this.sharedTools, h('span', { class: 'grow' }),
         this.linkButton,
-        this.sharedTools,
-        h('span', { class: 'grow' }),
-        h('span', { class: 'faint board-hint' }, icon('grip'), t('Drag the grip onto another plot to rearrange'))),
-      this.body);
+        iconButton('chartAdd', t('Add subplot'), () => this.addPane()),
+        iconButton('layout', t('Layout'), event => this.layoutMenu(event.currentTarget), { class: 'board-layout' }),
+        iconButton('download', t('Export'), event => this.exportMenu(event.currentTarget), { class: 'board-export' }),
+        iconButton('more', t('Plot actions'), event => this.actionsMenu(event.currentTarget))),
+      this.scope.strip, this.body);
 
-    for (const pane of panesOf(this.layout)) this.createPlot(pane, settings.panes?.[pane]);
-    this.focused = panesOf(this.layout)[0];
-    this.offs = [session.on('connected', () => { this.clock.t0 = null; this.clock.latest = 0; })];
+    for (const pane of panesOf(this.layout)) this.createPlot(pane, settings.panes?.[pane] || {});
+    this.focused = this.plots.has(settings.focused) ? settings.focused : panesOf(this.layout)[0];
+    this.offs = [
+      session.on('samples', batch => {
+        // Finish this batch in every pane before a trigger freezes the board.
+        for (const plot of this.plots.values()) plot.ingest(batch);
+        this.scope.ingest(batch);
+      }),
+      session.on('connected', () => {
+        this.clock.t0 = null; this.clock.latest = 0;
+        this.scope.reset();
+        this.renderShared(this.focusedPlot());
+      }),
+      session.on('gap', () => { if (this.scope.trigger && !this.scope.trigger.captured) this.scope.reset(); }),
+      session.on('status', state => { if (state === 'disconnected' && this.scope.trigger && !this.scope.trigger.captured) this.scope.reset(); }),
+    ];
     this.resizeObserver = new ResizeObserver(() => this.updateTimeAxes());
     this.resizeObserver.observe(this.body);
     this.ready = true;
@@ -95,9 +112,16 @@ export class PlotBoard {
     const close = iconButton('close', t('Remove plot'), () => this.closePane(pane), { class: 'small pane-close' });
     const plot = new PlotView(`${this.id}-${pane}`, config, {
       clock: this.clock,
-      onPersist: () => this.persist(),
+      onPersist: () => { if (this.plots.has(pane)) this.persist(); },
       onView: source => this.syncView(source),
-      onHover: (source, time) => { if (this.linked) for (const other of this.plots.values()) if (other !== source) { other.linkedHoverTime = time; other.dirty = true; } },
+      onSignals: () => {
+        if (!this.ready) return;
+        this.updateSignalButton();
+        if (this.scope.trigger && !this.traces.some(trace => trace.id === this.scope.trigger.id && !trace.hidden)) this.scope.reset();
+        else if (this.scope.measuring) this.scope.render();
+      },
+      onMark: (plot, time) => this.scope.mark(plot, time),
+      onHover: (source, time) => { if (this.linked) for (const other of this.plots.values()) if (other !== source) { other.linkedHoverTime = time; other.invalidate(); } },
       onClear: source => (this.linked ? this.clearAll() : source.clear()),
       toolbarStart: [grip],
       toolbarEnd: [close],
@@ -126,10 +150,11 @@ export class PlotBoard {
     return plot;
   }
 
-  addPane() {
+  addPane(config = {}) {
     const pane = newPaneId();
-    const plot = this.createPlot(pane);
-    if (this.linked) { const reference = this.focusedPlot(); plot.applyView({ windowSec: reference.windowSec, paused: reference.paused, viewEnd: reference.viewEnd }); }
+    const reference = this.focusedPlot();
+    const plot = this.createPlot(pane, this.linked ? { ...config, rate: reference.rate, windowSec: reference.windowSec } : config);
+    if (this.linked) plot.applyView({ windowSec: reference.windowSec, paused: reference.paused, viewEnd: reference.viewEnd });
     const rect = this.paneEls.get(this.focused)?.getBoundingClientRect();
     this.layout = insertPane(this.layout, this.focused, pane, rect && rect.width > rect.height * 1.3 ? 'right' : 'bottom');
     this.focus(pane);
@@ -139,7 +164,10 @@ export class PlotBoard {
   }
 
   closePane(pane) {
-    if (this.plots.size <= 1) return;
+    if (this.plots.size <= 1 || !this.plots.has(pane)) return;
+    this.closedPanes.push(this.plots.get(pane).state());
+    if (this.closedPanes.length > 12) this.closedPanes.shift();
+    this.scope.reset();
     this.plots.get(pane).dispose();
     this.plots.delete(pane);
     this.paneEls.delete(pane);
@@ -149,7 +177,13 @@ export class PlotBoard {
     this.persist();
   }
 
+  restorePane() {
+    const state = this.closedPanes.pop();
+    if (state) return this.addPane(state);
+  }
+
   movePane(source, target, zone) {
+    if (source === target || !this.plots.has(source) || !this.plots.has(target)) return;
     this.layout = zone === 'center' ? swapPanes(this.layout, source, target) : insertPane(removePane(this.layout, source), target, source, zone);
     this.render();
     this.persist();
@@ -158,17 +192,31 @@ export class PlotBoard {
   focus(pane) {
     if (this.focused === pane) return;
     this.focused = pane;
+    this.updateSignalButton();
     for (const [id, el] of this.paneEls) el.classList.toggle('focused', id === pane);
   }
 
   focusedPlot() { return this.plots.get(this.focused) || this.plots.values().next().value; }
 
+  updateSignalButton() {
+    this.signalButton.hidden = !this.linked || !this.focusedPlot()?.traces.length;
+  }
+
+  applyRate(rate) {
+    this.ready = false;
+    for (const plot of this.plots.values()) plot.setRate(rate);
+    this.ready = true;
+    this.rateSelect.value = String(rate);
+    this.persist();
+  }
+
   // ------------------------------------------------ linked time axes
   setLinked(linked) {
+    this.scope.reset();
     this.linked = linked;
     this.applyLinkedMode();
-    if (linked) this.syncView(this.focusedPlot());
-    else for (const plot of this.plots.values()) { plot.linkedHoverTime = null; plot.dirty = true; }
+    if (linked) { this.syncView(this.focusedPlot()); this.applyRate(this.focusedPlot().rate); return; }
+    else for (const plot of this.plots.values()) { plot.linkedHoverTime = null; plot.invalidate(); }
     this.persist();
   }
 
@@ -176,6 +224,7 @@ export class PlotBoard {
     this.linkButton.classList.toggle('active', this.linked);
     this.el.classList.toggle('linked', this.linked);
     this.sharedTools.hidden = !this.linked;
+    this.updateSignalButton();
     for (const plot of this.plots.values()) plot.setCompact(this.linked);
     const reference = this.focusedPlot();
     if (reference) { this.rateSelect.value = String(reference.rate); this.renderShared(reference); }
@@ -185,7 +234,9 @@ export class PlotBoard {
   renderShared(source) {
     this.pauseButton.replaceChildren(icon(source.paused ? 'play' : 'pause'));
     this.pauseButton.classList.toggle('active', source.paused);
-    if (WINDOWS.includes(source.windowSec)) this.windowSelect.value = String(source.windowSec);
+    this.pauseButton.title = t(source.paused ? 'Resume plot' : 'Pause plot') + ' (Space)';
+    this.pauseButton.setAttribute('aria-label', this.pauseButton.title);
+    updateWindowSelect(this.windowSelect, source.windowSec);
   }
 
   /** Linked subplots share the time axis: only plots on the bottom edge label it. */
@@ -199,9 +250,47 @@ export class PlotBoard {
 
   syncView(source) {
     if (!this.linked) return;
+    this.scope.viewChanged(source);
     const view = { windowSec: source.windowSec, paused: source.paused, viewEnd: source.viewEnd };
     for (const plot of this.plots.values()) if (plot !== source) plot.applyView(view);
     this.renderShared(source);
+  }
+
+  rename() {
+    const input = h('input', { type: 'text', maxlength: 80, value: this.title || '' });
+    const save = () => {
+      if (!input.value.trim()) return;
+      this.title = input.value.trim();
+      workbench.editor.setTitle(this.id, this.title);
+      this.persist();
+      close();
+    };
+    input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) save(); });
+    const close = modal({ title: t('Rename plot'), width: '380px', body: input, footer: [
+      h('button', { class: 'btn primary', onclick: save }, t('Save')),
+    ] });
+    input.select();
+  }
+
+  exportMenu(anchor) {
+    menu(anchor, [
+      { label: t('Export CSV'), icon: 'download', run: () => this.exportCsv() },
+      { label: t('Export PNG'), icon: 'image', run: () => this.exportPng() },
+    ]);
+  }
+
+  actionsMenu(anchor) {
+    const narrow = this.el.clientWidth < 550;
+    menu(anchor, [
+      { label: t('Rename plot'), icon: 'edit', run: () => this.rename() },
+      ...(this.closedPanes.length ? [{ label: t('Restore subplot'), icon: 'refresh', run: () => this.restorePane() }] : []),
+      { label: t('Clear data'), icon: 'refresh', run: () => this.clearAll() },
+      ...(narrow ? [
+        ...(this.plots.size > 1 ? [{ label: t('Layout'), icon: 'layout', run: () => this.layoutMenu(anchor) }] : []),
+        { label: t('Export CSV'), icon: 'download', run: () => this.exportCsv() },
+        { label: t('Export PNG'), icon: 'image', run: () => this.exportPng() },
+      ] : []),
+    ]);
   }
 
   // ------------------------------------------------ whole-board export
@@ -209,11 +298,7 @@ export class PlotBoard {
     // A variable plotted twice is one column.
     const seen = new Set();
     const series = [...this.plots.values()].flatMap(plot => plot.series()).filter(item => !seen.has(item.id) && seen.add(item.id));
-    if (!series.length) { notify(t('Nothing to export yet'), 'warn'); return; }
-    const file = await window.host.dialog.saveFile({ title: t('Export CSV'), defaultPath: `${this.id}.csv`, filters: [{ name: 'CSV', extensions: ['csv'] }] });
-    if (!file) return;
-    await window.host.fs.writeText(file, channelsToCsv(series));
-    notify(t('Saved {file}', { file: basename(file) }), 'ok');
+    return exportSignals(this.id, series);
   }
 
   async exportPng() {
@@ -239,7 +324,9 @@ export class PlotBoard {
   }
 
   clearAll() {
-    for (const plot of this.plots.values()) plot.clear();
+    this.scope.reset();
+    for (const plot of this.plots.values()) { plot.clear(); plot.setPaused(false, { silent: true }); }
+    this.renderShared(this.focusedPlot());
     this.clock.t0 = null;
     this.clock.latest = 0;
   }
@@ -259,6 +346,8 @@ export class PlotBoard {
   // ------------------------------------------------ rendering
   render() {
     this.el.classList.toggle('single', this.plots.size === 1);
+    this.linkButton.hidden = this.plots.size === 1 && this.linked;
+    this.updateSignalButton();
     for (const [id, el] of this.paneEls) el.classList.toggle('focused', id === this.focused && this.plots.size > 1);
     this.body.replaceChildren(this.renderNode(this.layout));
     requestAnimationFrame(() => this.updateTimeAxes());
@@ -296,17 +385,25 @@ export class PlotBoard {
         after.style.flex = `${node.sizes[index]} 1 0`;
       };
       gutter.addEventListener('pointermove', move);
-      gutter.addEventListener('pointerup', () => { gutter.removeEventListener('pointermove', move); gutter.classList.remove('dragging'); this.updateTimeAxes(); this.persist(); }, { once: true });
+      gutter.addEventListener('lostpointercapture', () => { gutter.removeEventListener('pointermove', move); gutter.classList.remove('dragging'); this.updateTimeAxes(); this.persist(); }, { once: true });
     });
     return gutter;
   }
 
   // ------------------------------------------------ persistence & view protocol
+  snapshot() {
+    return { title: this.title, linked: this.linked, focused: this.focused, layout: this.layout, panes: Object.fromEntries([...this.plots].map(([pane, plot]) => [pane, plot.state()])) };
+  }
+
+  reopenSpec() { return this.closingWorkspace || this.temporary ? null : plotSpec(this.id, this.snapshot()); }
+  onReopen() { this.persist(); }
+
   persist() {
     if (!this.ready) return;
+    if (this.temporary) { bus.emit('plots:changed'); return; }
     const plots = { ...(workspace.settings.plots || {}) };
-    plots[this.id] = { linked: this.linked, layout: this.layout, panes: Object.fromEntries([...this.plots].map(([pane, plot]) => [pane, plot.state()])) };
-    workspace.saveSettings({ plots });
+    plots[this.id] = this.snapshot();
+    workspace.saveSettings({ plots, ...(lastBoard === this.id ? { activePlot: this.id } : {}) });
     bus.emit('plots:changed');
   }
 
@@ -318,16 +415,23 @@ export class PlotBoard {
   get channels() { return this.focusedPlot().channels; }
   get latest() { return this.clock.latest; }
 
-  onShow() { for (const plot of this.plots.values()) plot.onShow(); }
+  onShow() {
+    lastBoard = this.id;
+    if (!restoring && !this.temporary && workspace.settings.plots?.[this.id] && workspace.settings.activePlot !== this.id) {
+      workspace.saveSettings({ activePlot: this.id });
+    }
+    for (const plot of this.plots.values()) plot.onShow();
+  }
   onHide() { for (const plot of this.plots.values()) plot.onHide(); }
   dispose() {
+    this.ready = false;
     this.offs.forEach(off => off());
     this.resizeObserver.disconnect();
     for (const plot of this.plots.values()) plot.dispose();
-    if (!this.closingWorkspace) {
+    if (!this.closingWorkspace && !this.temporary) {
       const plots = { ...(workspace.settings.plots || {}) };
       delete plots[this.id];
-      workspace.saveSettings({ plots });
+      workspace.saveSettings({ plots, ...(workspace.settings.activePlot === this.id ? { activePlot: null } : {}) });
     }
     bus.emit('plots:changed');
   }
@@ -335,33 +439,51 @@ export class PlotBoard {
 
 // ---------------------------------------------------------------- opening plots
 let boardCounter = 0;
+let lastBoard = null;
+let restoring = false;
+
+function plotSpec(id, config) {
+  return { id, title: config.title, icon: 'chart', create: () => new PlotBoard(id, config) };
+}
 
 export function openPlot(id, config) {
-  const boardId = id || `plot-${Date.now().toString(36)}`;
   boardCounter++;
+  const boardId = id || `plot-${Date.now().toString(36)}-${boardCounter}`;
   const title = config?.title || `${t('Plot')} ${boardCounter}`;
-  return workbench.editor.open({ id: boardId, title, icon: 'chart', create: () => new PlotBoard(boardId, config) });
+  return workbench.editor.open(plotSpec(boardId, { ...config, title }));
 }
 
 /** Board that receives "Plot" actions: the active one, else the first open, else a new one. */
 function targetBoard() {
   const active = workbench.editor.get(workbench.editor.active);
   if (active instanceof PlotBoard) return active;
-  for (const id of workbench.editor.order) { const view = workbench.editor.get(id); if (view instanceof PlotBoard) { workbench.editor.activate(id); return view; } }
+  for (const id of [lastBoard, ...workbench.editor.order]) { const view = workbench.editor.get(id); if (view instanceof PlotBoard) { workbench.editor.activate(id); return view; } }
   return openPlot();
 }
 
 export function initPlots() {
   bus.on('plot:add', item => targetBoard().addTrace(item));
-  bus.on('plot:add-many', items => targetBoard().addTraces(items));
-  workspace.on('closing', () => {
-    for (const [id, item] of [...workbench.editor.items]) {
-      if (!(item.view instanceof PlotBoard)) continue;
-      item.view.closingWorkspace = true;
-      workbench.editor.close(id);
-    }
+  bus.on('plot:add-many', items => { if (items.length) targetBoard().addTraces(items); });
+  bus.on('plot:new-many', items => { if (items.length) openPlot().addTraces(items); });
+  session.on('connected', options => {
+    if (!options.mock && workbench.editor.get('demo')?.temporary) workbench.editor.close('demo');
   });
   workspace.on('opened', () => {
-    for (const [id, config] of Object.entries(workspace.settings.plots || {})) if (!workbench.editor.has(id)) openPlot(id, config);
+    // Include plots opened before the first folder. Tab activation during
+    // teardown and restore must not change either project's saved selection.
+    restoring = true;
+    try {
+      for (const [id, item] of [...workbench.editor.items]) {
+        if (!(item.view instanceof PlotBoard)) continue;
+        item.view.closingWorkspace = true;
+        workbench.editor.close(id);
+      }
+      lastBoard = null;
+      const { plots, activePlot } = workspace.settings;
+      if (plots && typeof plots === 'object' && !Array.isArray(plots)) {
+        for (const [id, config] of Object.entries(plots)) if (id && !workbench.editor.has(id)) openPlot(id, config);
+      }
+      if (workbench.editor.get(activePlot) instanceof PlotBoard) workbench.editor.activate(activePlot);
+    } finally { restoring = false; }
   });
 }

@@ -23,15 +23,8 @@ export function createPlotsPane() {
   const list = h('div', { class: 'plot-cards' });
   const el = h('div', { class: 'plots-pane' },
     h('div', { class: 'plots-hero' },
-      h('button', { class: 'btn primary block', onclick: () => openPlot() }, icon('chartAdd'), t('New plot')),
       h('button', { class: 'btn block', onclick: event => pickVariables(event.currentTarget, items => bus.emit('plot:add-many', items)) }, icon('plus'), t('Add signal to plot'))),
-    h('div', { class: 'section-title' }, t('Open plots')),
-    list,
-    h('div', { class: 'section-title' }, t('Adding signals')),
-    h('ol', { class: 'plot-tips muted' },
-      h('li', null, t('In Symbols, hover a variable and click the plot icon')),
-      h('li', null, t('Or drag a variable onto a plot')),
-      h('li', null, t('Signals stream while the target runs; pause the plot to pan back in time'))));
+    list);
 
   const render = () => {
     const plots = openPlots();
@@ -44,11 +37,13 @@ export function createPlotsPane() {
       return h('div', {
         class: `plot-card${workbench.editor.active === id ? ' active' : ''}`, role: 'button', tabindex: 0,
         onclick: () => workbench.editor.activate(id),
+        onkeydown: event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); workbench.editor.activate(id); } },
       },
       h('div', { class: 'row' },
         icon('waves'),
         h('span', { class: 'grow title' }, plotTitle(id)),
         h('span', { class: 'faint count' }, [view.plots.size > 1 ? t('{n} plots', { n: view.plots.size }) : null, t('{n} signals', { n: view.traces.length })].filter(Boolean).join(' · ')),
+        iconButton('edit', t('Rename plot'), event => { event.stopPropagation(); view.rename(); }, { class: 'small' }),
         iconButton('close', t('Close'), event => { event.stopPropagation(); workbench.editor.close(id); }, { class: 'small' })),
       view.traces.length ? h('div', { class: 'plot-card-signals' },
         shown.map(trace => h('span', { class: `signal mono${trace.hidden ? ' off' : ''}` },
@@ -62,7 +57,10 @@ export function createPlotsPane() {
   render();
   return {
     el,
-    actions: [iconButton('plus', t('New plot'), () => openPlot(), { class: 'small' })],
+    actions: [
+      iconButton('folderOpen', t('Open recording'), () => bus.emit('recording:open'), { class: 'small' }),
+      iconButton('plus', t('New plot'), () => openPlot(), { class: 'small' }),
+    ],
     onShow: render,
     dispose: () => offs.forEach(off => off()),
   };

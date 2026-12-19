@@ -134,10 +134,15 @@
 .plot-stage { flex: 1; min-height: 0; position: relative; }
 .plot-stage.drop { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
 .plot-canvas { position: absolute; inset: 0; cursor: crosshair; }
-.plot-legend { position: absolute; left: 62px; top: 3px; right: 14px; display: flex; flex-wrap: wrap; gap: 2px 8px; pointer-events: none; }
+.plot-legend {
+  position: absolute; left: 12px; top: 4px; right: 14px; display: flex; flex-wrap: wrap; gap: 2px 8px;
+  max-height: min(28%, 84px); overflow-y: auto; scrollbar-width: thin; align-content: start;
+}
+.compact .plot-legend { right: 88px; }
+.single .compact .plot-legend { right: 42px; }
 .plot-legend .chip {
-  pointer-events: auto; display: flex; align-items: center; gap: 4px; height: 18px; padding: 0 2px;
-  border: 1px solid transparent; cursor: pointer; font-size: 10px; color: var(--fg-2); max-width: 100%; min-width: 0;
+  pointer-events: auto; display: flex; align-items: center; gap: 4px; height: 21px; padding: 0 3px;
+  border: 1px solid transparent; cursor: pointer; font-size: 11px; color: var(--fg-1); max-width: 100%; min-width: 0;
 }
 .plot-legend .chip.off { opacity: 0.45; }
 .plot-legend .chip.missing { border-style: dashed; border-color: var(--err); }
@@ -146,23 +151,24 @@
 .plot-legend .swatch::-webkit-color-swatch { border: 0; border-radius: 0; }
 .plot-legend .swatch::-moz-color-swatch { border: 0; border-radius: 0; }
 .plot-legend .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plot-legend .value { color: var(--fg-2); font-weight: 500; }
-.plot-legend .icon-btn { width: 16px; height: 16px; }
+.plot-legend .value {
+  flex: none; min-width: 9ch; text-align: right; color: var(--fg-0); font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.plot-legend .value:empty { min-width: 0; }
+.plot-legend .icon-btn { width: 16px; height: 16px; opacity: 0; }
+.plot-legend .chip:hover { background: var(--bg-3); border-radius: 4px; }
+.plot-legend .chip:is(:hover, :focus-within) .icon-btn { opacity: 1; }
 .plot-readout {
   position: absolute; top: 48px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--bg-3) 88%, transparent); backdrop-filter: blur(8px);
   border: 1px solid var(--line-strong); white-space: pre; pointer-events: none; font-size: 11.5px; box-shadow: var(--shadow);
 }
 .plot-empty {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 10px;
-  padding: 24px 32px; color: var(--fg-2); text-align: center; border-radius: 14px; border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg-2) 88%, transparent); backdrop-filter: blur(8px); box-shadow: var(--shadow-sm);
+  position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px;
+  color: var(--fg-2); background: color-mix(in srgb, var(--bg-1) 45%, transparent);
 }
-.plot-empty > svg.icon {
-  width: 44px; height: 44px; padding: 12px; box-sizing: content-box; stroke-width: 1.4;
-  color: var(--accent); background: var(--accent-soft); border-radius: 16px;
-}
-.plot-empty .btn { margin-top: 4px; }
-.plot-empty p { margin: 0; font-size: 13px; }
+.plot-empty > svg.icon { width: 32px; height: 32px; stroke-width: 1.2; color: var(--accent); }
+.plot-empty .btn { background: var(--bg-3); }
+.plot-empty .btn:hover { border-color: var(--accent); }
 
 /* ---------------------------------------------------------------- registers & watch */
 .reg-table { padding: 6px 0 12px; }
@@ -285,7 +291,7 @@
 
 /* ---------------------------------------------------------------- plots hub (sidebar) */
 .plots-pane { display: flex; flex-direction: column; padding-bottom: 14px; }
-.plots-hero { display: grid; gap: 8px; padding: 12px 12px 4px; }
+.plots-hero { display: grid; gap: 8px; padding: 10px; }
 .btn.block { width: 100%; height: 34px; }
 .plot-cards { display: grid; gap: 8px; padding: 0 10px; }
 .plot-card {
@@ -299,7 +305,7 @@
 .plot-card .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plot-card .count { font-size: 11.5px; }
 .plot-card .icon-btn { opacity: 0; }
-.plot-card:hover .icon-btn { opacity: 1; }
+.plot-card:is(:hover, :focus-within) .icon-btn { opacity: 1; }
 .plot-card-signals { display: flex; flex-wrap: wrap; gap: 5px; }
 .plot-card-signals .signal {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 7px; border-radius: 6px;
@@ -337,12 +343,27 @@
 }
 
 /* ---------------------------------------------------------------- plot board (tiled plots) */
-.plot-board { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.board-toolbar .btn.active { color: var(--accent); background: var(--accent-soft); }
-.board-toolbar { flex-wrap: nowrap; }
-.board-hint { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.board-hint svg.icon { flex: none; }
-.plot-board.single .board-hint, .plot-board.single .pane-grip, .plot-board.single .pane-close { display: none; }
+.plot-board { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; container-type: inline-size; }
+.recording-prev svg { transform: rotate(180deg); }
+.recording .recording-stats { min-width: 40px; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-toolbar { flex-wrap: nowrap; gap: 4px; padding: 5px 8px; overflow-x: auto; scrollbar-width: thin; }
+.board-toolbar > :not(.grow) { flex: none; }
+.board-toolbar .add-signal { color: var(--accent); background: var(--accent-soft); box-shadow: none; border-color: transparent; }
+.plot-board.single :is(.board-layout, .pane-grip, .pane-close) { display: none; }
+.scope-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 8px; background: var(--bg-0); border-bottom: 1px solid var(--line); }
+.scope-summary { color: var(--warn); flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.scope-details:empty { display: none; }
+.scope-details { min-width: 0; flex: 1; display: grid; gap: 2px; overflow: auto; white-space: pre; max-height: 64px; user-select: text; }
+.scope-strip .icon-btn { flex: none; }
+.scope-strip .icon-btn:first-of-type { margin-left: auto; }
+.scope-details:not(:empty) { order: 2; flex: 0 0 100%; font-size: 11.5px; }
+@container (width < 550px) {
+  .board-toolbar { padding-inline: 3px; gap: 2px; }
+  .board-toolbar :is(.board-layout, .board-export, .add-signal span) { display: none; }
+  .board-toolbar .icon-btn { width: 24px; }
+  .board-toolbar .btn.small { padding: 0 5px; }
+  .board-shared select { padding-left: 5px; padding-right: 19px; background-position: right 5px center; }
+}
 .board-body { flex: 1; min-height: 0; display: flex; padding: 0; background: var(--line); }
 .board-body > * { flex: 1; min-width: 0; min-height: 0; }
 .board-split { display: flex; min-width: 0; min-height: 0; }

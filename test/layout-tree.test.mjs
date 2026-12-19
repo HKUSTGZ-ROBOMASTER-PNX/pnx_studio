@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leaf, panesOf, removePane, insertPane, swapPanes, presetLayout, equalize } from '../renderer/js/lib/layout-tree.js';
+import { leaf, panesOf, restoreLayout, removePane, insertPane, swapPanes, presetLayout, equalize } from '../renderer/js/lib/layout-tree.js';
+
+test('workspace recovery preserves valid split ratios and repairs empty layouts and orphaned signals', () => {
+  const tree = insertPane(presetLayout(['a', 'b'], 'stack'), 'b', 'c', 'right');
+  tree.sizes = [.25, .75];
+  assert.deepEqual(restoreLayout(tree, ['a', 'b', 'c']), tree);
+  assert.deepEqual(restoreLayout({ type: 'split', children: [] }), null);
+  assert.deepEqual(restoreLayout(null, ['a', '', 'a']), leaf('a'));
+  assert.deepEqual(restoreLayout({ type: 'leaf', pane: null }, ['a']), leaf('a'));
+  tree.children[1].sizes = [-1, 0];
+  tree.children.push(null, leaf('a'), leaf(' '), { type: 'split' });
+  const repaired = restoreLayout(tree, ['a', 'b', 'd', 'e']);
+  assert.deepEqual(panesOf(repaired), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(repaired.children[0].sizes, [.25, .75]);
+  assert.deepEqual(repaired.children[0].children[1].sizes, [.5, .5]);
+  assert.deepEqual(restoreLayout(repaired), repaired);
+});
 
 test('insertPane splits the target on the requested side', () => {
   const right = insertPane(leaf('a'), 'a', 'b', 'right');
