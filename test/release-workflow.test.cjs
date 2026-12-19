@@ -122,6 +122,8 @@ if (args[0] === 'release' && args[1] === 'create') fs.writeFileSync(process.env.
     fs.chmodSync(wrapper, 0o755);
   }
   const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, RELEASE_TAG: 'v1.2.3', TEST_GH_LOG: path.join(dir, 'gh.log'), TEST_GH_STATE: path.join(dir, 'gh.state') };
+  const notes = '## 首次升级\n\nCheck `HTTP 415` and "quoted" text. $PATH';
+  write(dir, 'docs/releases/v1.2.3.md', notes + '\n');
   succeeds(run(publish, dir, env));
   const release = path.join(dir, 'release');
   const files = fs.readdirSync(release).sort();
@@ -140,6 +142,8 @@ if (args[0] === 'release' && args[1] === 'create') fs.writeFileSync(process.env.
   const created = ghCalls.find(args => args[1] === 'create');
   const uploaded = ghCalls.find(args => args[1] === 'upload');
   assert.ok(created?.includes('--verify-tag'));
+  assert.ok(created.includes('--generate-notes'));
+  assert.equal(created[created.indexOf('--notes') + 1], notes);
   assert.ok(uploaded?.includes('--clobber'));
   assert.equal(created.filter(arg => arg.startsWith('release/')).length, 7);
   assert.equal(uploaded.filter(arg => arg.startsWith('release/')).length, 7);

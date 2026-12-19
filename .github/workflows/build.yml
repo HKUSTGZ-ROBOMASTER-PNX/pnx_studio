@@ -145,6 +145,10 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - uses: actions/download-artifact@v4
         with:
           pattern: embedded-studio-*
@@ -188,6 +192,11 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/* --clobber
           else
-            gh release create "$RELEASE_TAG" release/* --title "Embedded Studio $RELEASE_TAG" --generate-notes --verify-tag
+            notes=()
+            file="docs/releases/$RELEASE_TAG.md"
+            if [[ -s "$file" ]]; then
+              notes=(--notes "$(<"$file")")
+            fi
+            gh release create "$RELEASE_TAG" release/* --title "Embedded Studio $RELEASE_TAG" --generate-notes --verify-tag "${notes[@]}"
           fi
           gh release view "$RELEASE_TAG" --json url,assets
