@@ -7,8 +7,9 @@ import { h, icon, iconButton, hex, formatValue } from '../lib/dom.js';
 import { bus } from '../lib/emitter.js';
 import { session } from '../session.js';
 import { workspace } from '../workspace.js';
-import { notify, menu } from '../shell.js';
-import { pickVariable, isScalar, isAggregate, VAR_MIME } from './symbols.js';
+import { notify, menu, workbench } from '../shell.js';
+import { pickVariables, currentCatalog, isScalar, isAggregate, VAR_MIME } from './symbols.js';
+import { catalogIndex, scalarMembers, variableKey } from '../lib/variables.js';
 import { t } from '../i18n.js';
 
 const WATCH_MIME = 'application/x-studio-watch';
@@ -19,10 +20,24 @@ const newGroupId = () => `g${Date.now().toString(36)}${(groupCounter++).toString
 
 /** Settings → groups; earlier versions stored a flat list of keys. */
 export function loadGroups(saved) {
-  if (Array.isArray(saved)) return { groups: [{ id: newGroupId(), name: t('Watch'), enabled: true, collapsed: false, items: saved.map(key => ({ key, enabled: true })) }], active: null };
-  const groups = (saved?.groups || []).map(group => ({ id: group.id || newGroupId(), name: group.name || t('Group'), enabled: group.enabled !== false, collapsed: !!group.collapsed, items: (group.items || []).map(item => ({ key: item.key, enabled: item.enabled !== false })) }));
+  const valid = value => typeof value === 'string' && !!value.trim();
+  const source = Array.isArray(saved) ? [{ name: t('Watch'), items: saved }] : saved?.groups;
+  const groups = [], ids = new Set();
+  for (const group of Array.isArray(source) ? source : []) {
+    if (!group || typeof group !== 'object' || Array.isArray(group)) continue;
+    const id = valid(group.id) && !ids.has(group.id) ? group.id : newGroupId();
+    ids.add(id);
+    const items = [], keys = new Set();
+    for (const item of Array.isArray(group.items) ? group.items : []) {
+      const key = typeof item === 'string' ? item : item?.key;
+      if (!valid(key) || keys.has(key)) continue;
+      keys.add(key);
+      items.push({ key, enabled: item.enabled !== false });
+    }
+    groups.push({ id, name: valid(group.name) ? group.name : t('Group'), enabled: group.enabled !== false, collapsed: !!group.collapsed, items });
+  }
   if (!groups.length) groups.push({ id: newGroupId(), name: t('Watch'), enabled: true, collapsed: false, items: [] });
-  return { groups, active: saved?.active || null };
+  return { groups, active: ids.has(saved?.active) ? saved.active : null };
 }
 
 export function createWatch() {
@@ -30,50 +45,74 @@ export function createWatch() {
   let activeId = groups[0].id;
   let values = new Map();
   let previous = new Map();
+  let visible = !workbench.inspector;
+  let displayed = new WeakMap();
   let timer = null;
   let period = 200;
   let pollGeneration = 0;
-  const expanded = new Set(); // `${group}\0${key}` of open watch entries, ids of open members
+  const expanded = new Set(); // Each expanded path belongs to one group and top-level entry.
+  const entryRows = new WeakMap();
+  // Some actions first add the item, then restore the inspector and rebuild
+  // its rows in the same event. Scroll only after both steps have finished.
+  const reveal = item => queueMicrotask(() => {
+    if (visible && item) entryRows.get(item)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
   const list = h('div', { class: 'watch-list' });
+  const limit = h('div', { class: 'tree-msg watch-limit', hidden: true, role: 'status' });
+  let polled = [];
   let valueUpdaters = [];
 
   const activeGroup = () => groups.find(group => group.id === activeId) || groups[0];
   const persist = () => workspace.saveSettings({ watch: { groups, active: activeId } });
   const sampled = (group, item) => group.enabled && item.enabled;
+  // The same scalar can appear in several groups. A paused copy keeps its
+  // own last visible value even if another group still polls that address.
+  function displayValue(item, id, live) {
+    let snapshot = displayed.get(item);
+    if (!snapshot) { snapshot = new Map(); displayed.set(item, snapshot); }
+    if (live) snapshot.set(id, values.get(id));
+    return snapshot.get(id);
+  }
 
-  const add = (item, group = activeGroup()) => {
-    const key = item.expression || item.id;
-    if (isAggregate(item)) expanded.add(`${group.id}\0${key}`);
-    if (group.items.some(entry => entry.key === key)) return;
-    group.items.push({ key, enabled: true });
+  const resolve = key => session.connected ? session.variable(key) : catalogIndex(currentCatalog()).byKey.get(key);
+  const addMany = (items, group = activeGroup()) => {
+    const keys = new Set(group.items.map(item => item.key));
+    for (const item of items) {
+      const key = variableKey(item);
+      if (!key || keys.has(key)) continue;
+      if (isAggregate(item)) expanded.add(`${group.id}\0${key}`);
+      group.items.push({ key, enabled: true });
+      keys.add(key);
+    }
+    activeId = group.id;
     group.collapsed = false;
     persist(); render(); poll();
+    reveal(items.length === 1 ? group.items.find(item => item.key === variableKey(items[0])) : group.items.at(-1));
+  };
+  const add = (item, group) => addMany([item], group);
+  const choose = (anchor, group = activeGroup()) => pickVariables(anchor, items => addMany(items, group), {
+    aggregates: true, exclude: group.items.map(item => item.key),
+  });
+  const plotGroup = group => {
+    const members = scalarMembers(group.items.filter(item => item.enabled).map(item => resolve(item.key)));
+    if (members.length) bus.emit('plot:new-many', members);
+    else notify(t('No enabled signals in this group.'), 'warn');
   };
   const move = (fromId, key, to) => {
     const from = groups.find(group => group.id === fromId);
     const item = from?.items.find(entry => entry.key === key);
     if (!item || from === to) return;
     from.items = from.items.filter(entry => entry !== item);
-    if (!to.items.some(entry => entry.key === key)) to.items.push(item);
+    const existing = to.items.find(entry => entry.key === key);
+    if (!existing) to.items.push(item);
+    to.collapsed = false;
+    activeId = to.id;
     persist(); render(); poll();
-  };
-
-  const polledIds = () => {
-    const ids = [];
-    const walk = (variable, openKey) => {
-      if (ids.length >= MAX_POLLED) return;
-      if (isScalar(variable)) ids.push(variable.id);
-      else if (isAggregate(variable) && expanded.has(openKey)) for (const child of variable.children) walk(child, child.id);
-    };
-    for (const group of groups) for (const item of group.items) {
-      if (!sampled(group, item)) continue;
-      const variable = session.variable(item.key);
-      if (variable) walk(variable, `${group.id}\0${item.key}`);
-    }
-    return [...new Set(ids)];
+    reveal(existing || item);
   };
 
   const edit = (cell, name, variable) => {
+    if (!session.connected) return;
     if (!variable?.writable) { notify(t('{name} is read-only', { name }), 'warn'); return; }
     if (session.monitorOnly) { notify(t('Monitor-only session: writes are disabled'), 'warn'); return; }
     const input = h('input', { type: 'text', value: String(values.get(variable.id) ?? ''), class: 'mono inline-edit' });
@@ -90,8 +129,17 @@ export function createWatch() {
 
   const rename = (label, group) => {
     const input = h('input', { type: 'text', value: group.name, class: 'inline-edit' });
-    const commit = () => { group.name = input.value.trim() || group.name; persist(); render(); };
-    input.addEventListener('keydown', event => { event.stopPropagation(); if (event.key === 'Enter') commit(); if (event.key === 'Escape') render(); });
+    const finish = save => {
+      input.removeEventListener('blur', commit);
+      if (save) { group.name = input.value.trim() || group.name; persist(); }
+      label.textContent = group.name;
+    };
+    const commit = () => finish(true);
+    input.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.isComposing) return;
+      if (event.key === 'Enter' || event.key === 'Escape') { event.preventDefault(); finish(event.key === 'Enter'); }
+    });
     input.addEventListener('blur', commit);
     input.addEventListener('click', event => event.stopPropagation());
     label.replaceChildren(input);
@@ -99,14 +147,16 @@ export function createWatch() {
   };
 
   const removeGroup = group => {
-    if (groups.length === 1) { group.items = []; persist(); render(); return; }
+    if (groups.length === 1) { group.items = []; persist(); render(); poll(); return; }
     groups = groups.filter(entry => entry !== group);
     if (activeId === group.id) activeId = groups[0].id;
     persist(); render(); poll();
   };
 
   const groupMenu = (anchor, group) => menu(anchor, [
-    { label: t('Add variables here'), icon: 'plus', run: () => { activeId = group.id; pickVariable(anchor, item => add(item, group), { aggregates: true }); } },
+    { label: t('Add variables here'), icon: 'plus', run: () => { activeId = group.id; choose(anchor, group); } },
+    { label: t('Plot group on new tab'), icon: 'chartAdd', run: () => plotGroup(group) },
+    { label: t('Copy variable names'), icon: 'link', run: () => navigator.clipboard.writeText(group.items.map(item => item.key).join('\n')).catch(error => notify(error.message, 'error')) },
     { label: t('Rename'), icon: 'edit', run: () => rename(anchor.closest('.watch-group-head').querySelector('.group-name'), group) },
     '-',
     { label: t('Resume all variables'), icon: 'play', run: () => { group.items.forEach(item => { item.enabled = true; }); group.enabled = true; persist(); render(); poll(); } },
@@ -137,6 +187,9 @@ export function createWatch() {
 
   const render = () => {
     valueUpdaters = [];
+    // Construct the read list alongside the rendered rows. Polling never
+    // has to traverse the whole DWARF tree or read collapsed members.
+    const ids = new Set(), skipped = new Set();
     list.replaceChildren(...groups.map(group => {
       const total = group.items.length;
       const live = group.enabled ? group.items.filter(item => item.enabled).length : 0;
@@ -145,32 +198,45 @@ export function createWatch() {
       const head = h('div', {
         class: `watch-group-head${group.id === activeId ? ' active' : ''}${group.enabled ? '' : ' paused'}`,
         title: t('Click to make this the group new variables go to'),
-        onclick: () => { activeId = group.id; persist(); render(); },
+        onclick: () => {
+          // Replacing the clicked node here swallows its subsequent dblclick.
+          if (activeId === group.id) return;
+          activeId = group.id;
+          list.querySelector('.watch-group-head.active')?.classList.remove('active');
+          head.classList.add('active');
+          persist();
+        },
       },
-      iconButton(group.collapsed ? 'chevronRight' : 'chevronDown', group.collapsed ? t('Expand') : t('Collapse'), event => { event.stopPropagation(); group.collapsed = !group.collapsed; persist(); render(); }, { class: 'small' }),
+      iconButton(group.collapsed ? 'chevronRight' : 'chevronDown', group.collapsed ? t('Expand') : t('Collapse'), event => { event.stopPropagation(); group.collapsed = !group.collapsed; persist(); render(); poll(); }, { class: 'small' }),
       label,
-      h('span', { class: 'faint group-count' }, group.enabled ? t('{live}/{total} sampled', { live, total }) : t('paused · {total}', { total })),
+      h('span', { class: 'faint group-count' }, !group.enabled ? t('paused · {total}', { total }) :
+        session.connected && !group.collapsed ? t('{live}/{total} sampled', { live, total }) : String(total)),
       h('span', { class: 'grow' }),
       iconButton(group.enabled ? 'pause' : 'play', group.enabled ? t('Pause sampling this group') : t('Resume sampling this group'), event => { event.stopPropagation(); group.enabled = !group.enabled; persist(); render(); poll(); }, { class: `small${group.enabled ? '' : ' active'}` }),
       iconButton('settings', t('Group actions'), event => { event.stopPropagation(); groupMenu(event.currentTarget, group); }, { class: 'small' }));
 
       const rows = [];
       const row = (variable, depth, item) => {
-        const live = sampled(group, item);
+        let live = sampled(group, item);
         const name = depth ? variable.name : item.key;
         const expression = depth ? variable.expression || variable.name : item.key;
         const aggregate = isAggregate(variable);
         const scalar = isScalar(variable);
-        const openKey = depth ? variable?.id : `${group.id}\0${item.key}`;
+        if (live && scalar && session.connected && !ids.has(variable.id)) {
+          if (ids.size < MAX_POLLED) ids.add(variable.id);
+          else { skipped.add(variable.id); live = false; }
+        }
+        const openKey = `${group.id}\0${item.key}` + (depth ? `\0${variable.id}` : '');
         const open = aggregate && expanded.has(openKey);
-        const value = scalar ? values.get(variable.id) : undefined;
+        const value = scalar ? displayValue(item, variable.id, live) : undefined;
         const changed = live && scalar && previous.has(variable.id) && previous.get(variable.id) !== value;
         const text = !session.connected ? '—' : !variable ? t('not found') : aggregate ? (open ? '' : '{…}') : scalar ? (value === undefined ? '—' : formatValue(value, 8)) : '';
         const valueCell = h('span', { class: `watch-value mono${changed ? ' changed' : ''}${aggregate ? ' faint' : ''}`, title: scalar ? t('Double-click to edit') : '' }, text);
         if (scalar) valueUpdaters.push(() => {
           if (valueCell.querySelector('input')) return;
-          const current = values.get(variable.id);
-          valueCell.textContent = !session.connected || current === undefined ? '—' : formatValue(current, 8);
+          const current = displayValue(item, variable.id, live);
+          const next = !session.connected || current === undefined ? '—' : formatValue(current, 8);
+          if (valueCell.textContent !== next) valueCell.textContent = next;
           valueCell.classList.toggle('changed', live && previous.has(variable.id) && previous.get(variable.id) !== current);
         });
         if (scalar) valueCell.ondblclick = () => edit(valueCell, expression, variable);
@@ -189,11 +255,13 @@ export function createWatch() {
         valueCell,
         h('span', { class: 'row-actions', onclick: event => event.stopPropagation(), ondragstart: event => event.preventDefault(), ondblclick: event => event.stopPropagation() },
           sampling,
-          scalar || !variable ? iconButton('chart', t('Plot'), () => bus.emit('plot:add', { id: variable?.id, expression }), { class: 'small' }) : null,
-          depth ? null : iconButton('close', t('Remove'), () => { group.items = group.items.filter(entry => entry !== item); expanded.delete(openKey); persist(); render(); }, { class: 'small' }))));
+          aggregate ? iconButton('chart', t('Plot all members'), () => bus.emit('plot:add-many', scalarMembers([variable])), { class: 'small' })
+            : scalar || !variable ? iconButton('chart', t('Plot'), () => bus.emit('plot:add', { id: variable?.id, expression }), { class: 'small' }) : null,
+          depth ? null : iconButton('close', t('Remove'), () => { group.items = group.items.filter(entry => entry !== item); expanded.delete(openKey); persist(); render(); poll(); }, { class: 'small' }))));
+        if (!depth) entryRows.set(item, rows.at(-1));
         if (open) for (const child of variable.children.slice(0, 1000)) row(child, depth + 1, item);
       };
-      if (!group.collapsed) for (const item of group.items) row(session.variable(item.key), 0, item);
+      if (!group.collapsed) for (const item of group.items) row(resolve(item.key), 0, item);
       const body = h('div', { class: 'watch-group-body', hidden: group.collapsed },
         rows.length ? rows : h('div', { class: 'tree-msg muted' }, t('Add variables from Symbols (eye icon) or with +, or drag them here.')));
       const el = h('div', { class: 'watch-group' }, head, body);
@@ -201,16 +269,19 @@ export function createWatch() {
       dropTarget(body, group);
       return el;
     }));
+    polled = [...ids];
+    limit.hidden = !skipped.size;
+    limit.textContent = skipped.size ? t('Watching {max} signals. Collapse a group to refresh {n} more.', { max: MAX_POLLED, n: skipped.size }) : '';
   };
 
   const poll = async () => {
     const generation = ++pollGeneration;
     clearTimeout(timer);
-    if (!session.connected) return;
-    const ids = polledIds();
-    if (!ids.length) { render(); return; }
+    if (!visible || !session.connected) return;
+    const ids = polled;
+    if (!ids.length) return;
     try {
-      const next = await session.readValues(ids);
+      const next = await session.watchValues(ids, Math.min(period, 150));
       // A reconnect or another poll may have replaced these symbols while the
       // target was busy. Do not apply old values or start another polling loop.
       if (generation !== pollGeneration || !session.connected) return;
@@ -235,7 +306,13 @@ export function createWatch() {
   };
 
   bus.on('watch:add', item => add(item));
+  bus.on('watch:add-many', items => addMany(items));
+  bus.on('symbols:offline', () => { if (!session.connected) render(); });
   workspace.on('opened', () => {
+    expanded.clear();
+    displayed = new WeakMap();
+    values.clear();
+    previous.clear();
     const loaded = loadGroups(workspace.settings.watch);
     groups = loaded.groups;
     activeId = loaded.active && groups.some(group => group.id === loaded.active) ? loaded.active : groups[0].id;
@@ -247,10 +324,11 @@ export function createWatch() {
   session.on('connected', () => { render(); poll(); });
   session.on('stopped', () => { previous = values; poll(); });
   session.on('status', status => {
-    if (status === 'disconnected') {
+    if (status === 'disconnected' || status === 'connecting') {
       pollGeneration++;
       clearTimeout(timer);
       values = new Map();
+      displayed = new WeakMap();
       previous = new Map();
       render();
     }
@@ -259,9 +337,11 @@ export function createWatch() {
   return {
     el: h('div', { class: 'inspector-view' },
       h('div', { class: 'view-toolbar' },
-        h('button', { class: 'btn small', title: t('Add to the highlighted group'), onclick: event => pickVariable(event.currentTarget, item => add(item), { aggregates: true }) }, icon('plus'), t('Add')),
+        h('button', { class: 'btn small', title: t('Add to the highlighted group'), onclick: event => choose(event.currentTarget) }, icon('plus'), t('Add')),
         h('button', { class: 'btn small ghost', onclick: addGroup }, icon('folder'), t('New group')),
         h('span', { class: 'grow' }), rateSelect),
-      list),
+      limit, list),
+    onShow: () => { if (!visible) { visible = true; render(); poll(); } },
+    onHide: () => { visible = false; pollGeneration++; clearTimeout(timer); },
   };
 }

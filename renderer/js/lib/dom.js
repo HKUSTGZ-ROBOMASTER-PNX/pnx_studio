@@ -27,6 +27,13 @@ function append(el, children) {
 }
 
 const PATHS = {
+  external: '<path d="M7 3H3v10h10V9M9 2h5v5M7 9l7-7"/>',
+  import: '<path d="M2 12v2h12v-2M8 10V2M4.5 5.5 8 2l3.5 3.5"/>',
+  more: '<path d="M3 8h.1M8 8h.1M13 8h.1" stroke-width="2.5"/>',
+  build: '<path d="M9.2 2.3a4 4 0 0 0-4.9 5.1L1.7 10a2.2 2.2 0 0 0 3.1 3.1l2.7-2.7a4 4 0 0 0 5-5l-2.8 2.7-2.9-2.9z"/>',
+  cursor: '<path d="M4 2v12M12 2v12M1.5 5h5M9.5 11h5"/><circle cx="4" cy="5" r="1.5"/><circle cx="12" cy="11" r="1.5"/>',
+  trigger: '<path d="M1.5 12.5H8v-9h6.5M2 8h12" stroke-dasharray="20 2 2 2 2 2 2"/>',
+
   play: '<path d="M5 3.5v9l7.5-4.5z" fill="currentColor" stroke="none"/>',
   pause: '<path d="M5 3.5v9M11 3.5v9" stroke-width="2.2"/>',
   stepOver: '<path d="M2.5 9a5.5 5.5 0 0 1 10.6-2"/><path d="M13.5 3.5v3.5H10"/><circle cx="8" cy="12.5" r="1.4" fill="currentColor" stroke="none"/>',
@@ -70,7 +77,7 @@ const PATHS = {
   panel: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 10h13"/>',
   inspector: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/>',
   download: '<path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/>',
-  record: '<circle cx="8" cy="8" r="4.5" fill="currentColor" stroke="none"/>',
+  record: '<circle cx="8" cy="8" r="6.2"/><circle cx="8" cy="8" r="3.2" fill="currentColor" stroke="none"/>',
   image: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="6" cy="6.5" r="1.2"/><path d="M2 12l4-4 3 3 2-2 3 3"/>',
   info: '<circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.1"/>',
   warn: '<path d="M8 2 1.5 13.5h13z"/><path d="M8 6.5V9.5M8 11.5v.1"/>',
