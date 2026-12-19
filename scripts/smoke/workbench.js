@@ -1,0 +1,114 @@
+// Regression coverage for restored panels, the multi-select picker, scope
+// capture, trace replacement, and a monitor-only reconnect. No hardware.
+(async () => {
+  const s = window.studioDebug;
+  const waitFor = async (fn, message) => {
+    const end = performance.now() + 8000;
+    while (!fn()) {
+      if (performance.now() > end) throw new Error(message);
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+  };
+  const check = (value, message) => { if (!value) throw new Error(message); };
+  const region = (id, visible) => {
+    check(!!document.getElementById(id).offsetWidth === visible, id + ' visibility');
+    check(!!document.querySelector('.splitter[data-target="' + id + '"]').offsetWidth === visible, id + ' splitter');
+    check(document.querySelector('[aria-controls="' + id + '"]').getAttribute('aria-pressed') === String(visible), id + ' control');
+  };
+  s.applyTheme('dark');
+  await s.executeCommand('studio.resetLayout');
+  const board = s.openPlot(null, { rate: 5000, windowSec: .5 });
+  await s.session.connect({ mock: true, mode: 'attach' });
+  s.showSidebar('symbols');
+  for (const id of ['sidebar', 'panel', 'inspector']) {
+    const button = document.querySelector('[aria-controls="' + id + '"]');
+    button.click(); region(id, false);
+    button.click(); region(id, true);
+  }
+  document.querySelector('#inspector .actions button').click();
+  region('inspector', false);
+  board.el.querySelector('.plot-empty button').click();
+  const input = document.querySelector('.picker-search input');
+  const search = query => { input.value = query; input.dispatchEvent(new Event('input')); };
+  search('sine');
+  const item = document.querySelector('.picker-item');
+  check(item.querySelector('input').offsetWidth < 32 && item.querySelector('.mono').offsetWidth > 100, 'variable name clipped');
+  item.click();
+  search('cosine');
+  document.querySelector('.picker-item').click();
+  const searchY = input.getBoundingClientRect().top;
+  search('imu');
+  const axes = document.querySelectorAll('.picker-item input');
+  axes[0].click();
+  axes[2].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  check(document.querySelectorAll('.picker-item input:checked').length === 3, 'range selection failed');
+  document.querySelector('.picker-review').click();
+  check(document.querySelectorAll('.picker-item').length === 5, 'selection lost after searching');
+  search('imu');
+  for (let i = 0; i < 3; i++) document.querySelector('.picker-item input').click();
+  document.querySelector('.picker-review').click();
+  check(input.value === 'imu' && Math.abs(searchY - input.getBoundingClientRect().top) < 1, 'picker moved or lost its query');
+  document.querySelector('.picker-footer .primary').click();
+  await waitFor(() => board.channels.size === 2 && board.latest > .5, 'selected traces did not stream');
+  const first = board.traces[0];
+  board.el.querySelector('.plot-legend .chip').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  document.querySelectorAll('[role=menuitem]')[1].click();
+  region('inspector', true);
+  await waitFor(() => document.querySelector('.watch-value')?.textContent !== '—' && !!document.querySelector('.watch-value'), 'no live watch value');
+  const name = document.querySelector('.watch-group-head .group-name');
+  name.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  const rename = name.querySelector('input');
+  rename.value = 'Cancelled';
+  rename.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+  check(!name.querySelector('input') && name.textContent !== 'Cancelled', 'cancelled rename changed group');
+  document.querySelector('#panel .actions button').click();
+  s.bus.emit('memory:show', { address: 0x20010000, length: 48 });
+  region('panel', true);
+  await waitFor(() => document.querySelectorAll('.hex-row').length === 3, 'memory was not refreshed');
+  check(board.scope.arm({ key: first.key, threshold: 0, edge: 'rising', pretrigger: .5 }), 'could not arm');
+  await waitFor(() => board.scope.trigger?.captured, 'scope failed to capture');
+  const time = board.scope.trigger.time;
+  const plot = board.focusedPlot();
+  check(plot.paused && s.session.status === 'running', 'scope paused the target');
+  board.scope.cursorButton.click();
+  board.scope.mark(plot, time);
+  board.scope.mark(plot, time + .01);
+  check(board.scope.details.childElementCount === 2, 'cursor statistics missing');
+  await s.session.disconnect();
+  check(board.channels.size === 2, 'disconnect erased the recording');
+  await s.session.connect({ mock: true, mode: 'monitor' });
+  await waitFor(() => board.latest > .2, 'monitor did not resume');
+  check(s.session.monitorOnly && document.querySelector('.build-group button:last-child').disabled, 'monitor could flash');
+  board.el.querySelector('.plot-legend .chip').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  document.querySelector('[role=menuitem]').click();
+  const replace = document.querySelector('.picker-search input');
+  replace.value = 'ramp';
+  replace.dispatchEvent(new Event('input'));
+  document.querySelector('.picker-item').click();
+  await waitFor(() => board.channels.has('mock.ramp') && !board.channels.has('mock.sine'), 'trace replacement failed');
+  await s.executeCommand('studio.focus');
+  region('panel', false);
+  await s.executeCommand('studio.focus');
+  region('panel', true);
+  const extra = board.addPane();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, cancelable: true }));
+  await waitFor(() => document.querySelector('.palette input'), 'quick open did not appear');
+  const quick = document.querySelector('.palette input');
+  quick.value = '@signal.sine';
+  quick.dispatchEvent(new Event('input'));
+  quick.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
+  await waitFor(() => extra.channels.has('mock.sine'), 'quick open did not use the selected subplot');
+  board.movePane('foreign-board', board.focused, 'top');
+  check(board.plots.size === 2 && board.focusedPlot() === extra, 'unrelated drag changed the board');
+  board.closePane(board.focused);
+  check(board.plots.size === 1 && board.restorePane()?.traces[0]?.id === 'mock.sine', 'subplot not restored');
+  const saved = board.snapshot();
+  s.workbench.editor.close(board.id);
+  check(!s.workspace.settings.plots?.[board.id], 'closed board still persisted');
+  await s.executeCommand('studio.reopen');
+  const restored = s.workbench.editor.get(board.id);
+  check(restored !== board && JSON.stringify(restored.snapshot()) === JSON.stringify(saved), 'recent layout lost');
+  check(s.workspace.settings.activePlot === board.id, 'reopened board not saved');
+  await waitFor(() => restored.latest > .2, 'reopened board did not subscribe');
+  return { channels: restored.traces.map(trace => trace.key), monitor: s.session.monitorOnly, captured: true, restored: true };
+})()

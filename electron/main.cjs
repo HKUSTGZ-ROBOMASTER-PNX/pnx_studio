@@ -154,6 +154,12 @@ function createWindow() {
 function scheduleSmokeCapture(target) {
   target.webContents.once('did-finish-load', async () => {
     try {
+      if (process.env.STUDIO_SMOKE_LANGUAGE) {
+        await target.webContents.executeJavaScript(`localStorage.setItem('studio.language', ${JSON.stringify(process.env.STUDIO_SMOKE_LANGUAGE)})`);
+        const loaded = new Promise(resolve => target.webContents.once('did-finish-load', resolve));
+        target.webContents.reload();
+        await loaded;
+      }
       await new Promise(resolve => setTimeout(resolve, 1500));
       if (process.env.STUDIO_SMOKE_SCRIPT) {
         const result = await target.webContents.executeJavaScript(fs.readFileSync(process.env.STUDIO_SMOKE_SCRIPT, 'utf8'));
