@@ -1,5 +1,7 @@
 mod protocol;
 mod auto_id;
+mod disassembly;
+mod catalog;
 
 use std::{
     collections::HashMap,
@@ -10,6 +12,7 @@ use std::{
 };
 
 use base64::Engine;
+use catalog::Catalog;
 use studio_core::{
     Expr, ScalarKind, SessionState, SourceIndex, TargetState, VariableDescriptor,
     evaluate_expression, load_elf_data_symbols, load_elf_function_address, load_source_index,
@@ -59,7 +62,7 @@ fn main() {
         match load_elf_data_symbols(path) {
             Ok(variables) => println!(
                 "{}",
-                serde_json::to_string_pretty(&variables).unwrap_or_else(|_| "[]".into())
+                serde_json::to_string(&variables).unwrap_or_else(|_| "[]".into())
             ),
             Err(error) => {
                 eprintln!("failed to inspect {path}: {error:#}");
@@ -89,7 +92,7 @@ fn main() {
     let worker = if mock {
         spawn_worker(MockBackend::default())
     } else {
-        spawn_worker(studio_probe::ProbeRsBackend::default())
+        studio_probe::spawn_probe_worker()
     };
     if let Err(error) = serve(worker, mock) {
         eprintln!("Embedded Studio adapter stopped: {error}");
@@ -138,7 +141,7 @@ fn serve(worker: WorkerHandle, mock: bool) -> Result<(), String> {
         }
     });
 
-    let catalog = Arc::new(Mutex::new(worker.catalog().to_vec()));
+    let mut catalog = Catalog::new(worker.catalog().to_vec());
     let sources = Arc::new(Mutex::new(SourceIndex::default()));
     let breakpoint_sets = Arc::new(Mutex::new(HashMap::<String, Vec<u64>>::new()));
     let mut reader = DapReader::new(io::stdin());
@@ -156,7 +159,7 @@ fn serve(worker: WorkerHandle, mock: bool) -> Result<(), String> {
         let response = handle_request(
             &worker,
             &state,
-            &catalog,
+            &mut catalog,
             &sources,
             &breakpoint_sets,
             mock,
@@ -183,7 +186,7 @@ fn serve(worker: WorkerHandle, mock: bool) -> Result<(), String> {
                         emit(
                             &stdout,
                             "studio.catalog",
-                            json!({"variables":catalog.lock().unwrap().clone()}),
+                            json!({"variables":&catalog.roots}),
                         )?;
                         emit(&stdout, "studio.dataChannelReady", json!(data_info))?;
                     }
@@ -192,6 +195,13 @@ fn serve(worker: WorkerHandle, mock: bool) -> Result<(), String> {
                         "stopped",
                         json!({"reason":"entry", "threadId":1, "allThreadsStopped":true}),
                     )?,
+                    "studio/flash" => {
+                        emit(&stdout, "studio.catalog", json!({
+                            "variables":&catalog.roots, "reason":"flash", "programBinary":arguments["path"],
+                            "state":state.lock().unwrap().clone()
+                        }))?;
+                        emit(&stdout, "stopped", json!({"reason":"flash", "threadId":1, "allThreadsStopped":true}))?;
+                    }
                     "continue" => emit(
                         &stdout,
                         "continued",
@@ -228,7 +238,7 @@ fn serve(worker: WorkerHandle, mock: bool) -> Result<(), String> {
 fn handle_request(
     worker: &WorkerHandle,
     state: &Arc<Mutex<SessionState>>,
-    catalog: &Arc<Mutex<Vec<VariableDescriptor>>>,
+    catalog: &mut Catalog,
     sources: &Arc<Mutex<SourceIndex>>,
     breakpoint_sets: &Arc<Mutex<HashMap<String, Vec<u64>>>>,
     mock: bool,
@@ -241,7 +251,7 @@ fn handle_request(
 ) -> Result<Value, String> {
     match command {
         "initialize" => Ok(
-            json!({"supportsConfigurationDoneRequest":true,"supportsTerminateRequest":true,"supportsRestartRequest":true,"supportsInstructionBreakpoints":true,"supportsReadMemoryRequest":true,"supportsWriteMemoryRequest":true,"supportsDisassembleRequest":true,"supportsSetVariable":true,"supportsSetExpression":true,"supportsEvaluateForHovers":true}),
+            json!({"supportsConfigurationDoneRequest":true,"supportsTerminateRequest":true,"supportsRestartRequest":true,"supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,"supportsReadMemoryRequest":true,"supportsWriteMemoryRequest":true,"supportsDisassembleRequest":true,"supportsSetVariable":true,"supportsSetExpression":true,"supportsEvaluateForHovers":true}),
         ),
         "launch" | "attach" => {
             let requested_plot_only = arguments
@@ -285,27 +295,11 @@ fn handle_request(
             };
             let probe = arguments.get("probe").cloned().unwrap_or(Value::Null);
             let config = parse_probe_config(chip, &probe);
+            if requested_plot_only && (config.connect_under_reset || requested_stop_on_entry) {
+                return Err("monitor-only sessions cannot reset or halt on connect".into());
+            }
             let next = expect_state(worker.call(WorkerCommand::Connect(config))?)?;
             *state.lock().unwrap() = next;
-            if !mock {
-                if let Some(program) = arguments.get("programBinary").and_then(Value::as_str) {
-                    if matches!(
-                        PathBuf::from(program)
-                            .extension()
-                            .and_then(|value| value.to_str())
-                            .map(str::to_ascii_lowercase)
-                            .as_deref(),
-                        Some("elf" | "axf" | "out")
-                    ) {
-                        if let Ok(variables) = load_elf_data_symbols(program) {
-                            *catalog.lock().unwrap() = variables;
-                        }
-                        if let Ok(index) = load_source_index(PathBuf::from(program).as_path()) {
-                            *sources.lock().unwrap() = index;
-                        }
-                    }
-                }
-            }
             // Both launch and attach flash first when asked, so a debug session
             // always runs the image whose symbols it loaded. Monitor never writes.
             if !requested_plot_only
@@ -331,6 +325,9 @@ fn handle_request(
                     *state.lock().unwrap() = next;
                 }
             }
+            if !mock {
+                load_image_symbols(worker, catalog, sources, arguments["programBinary"].as_str(), !requested_plot_only)?;
+            }
             *launched = true;
             *plot_only = requested_plot_only;
             *stop_on_entry = requested_stop_on_entry;
@@ -338,7 +335,9 @@ fn handle_request(
             Ok(json!({}))
         }
         "configurationDone" => {
-            if *launched {
+            // A read-only attach must leave an already halted MCU alone.
+            // The simulator begins halted and has no external controller.
+            if *launched && (!*plot_only || mock) {
                 if let Some(address) = *entry_address {
                     // Launch semantics start from reset. Reset-and-halt first so
                     // startup cannot pass main before the temporary breakpoint
@@ -368,20 +367,22 @@ fn handle_request(
             Ok(json!({}))
         }
         "continue" => {
+            require_debug_control(*plot_only, "continue")?;
             *state.lock().unwrap() = expect_state(worker.call_urgent(WorkerCommand::Resume)?)?;
             Ok(json!({"allThreadsContinued":true}))
         }
         "pause" => {
+            require_debug_control(*plot_only, "pause")?;
             *state.lock().unwrap() = expect_state(worker.call_urgent(WorkerCommand::Halt)?)?;
             Ok(json!({}))
         }
         "next" => {
             require_debug_control(*plot_only, "step over")?;
-            step(worker, state, StepKind::Over)
+            step(worker, state, if arguments["granularity"] == "instruction" { StepKind::Instruction } else { StepKind::Over })
         }
         "stepIn" => {
             require_debug_control(*plot_only, "step in")?;
-            step(worker, state, StepKind::In)
+            step(worker, state, if arguments["granularity"] == "instruction" { StepKind::Instruction } else { StepKind::In })
         }
         "stepOut" => {
             require_debug_control(*plot_only, "step out")?;
@@ -393,10 +394,32 @@ fn handle_request(
             Ok(json!({}))
         }
         "threads" => Ok(json!({"threads":[{"id":1,"name":"Cortex-M core 0"}]})),
-        "stackTrace" => stack_trace_response(worker, &sources.lock().unwrap()),
-        "scopes" => Ok(
-            json!({"scopes":[{"name":"Locals","variablesReference":1,"expensive":false},{"name":"Statics","variablesReference":2,"expensive":false},{"name":"CPU Registers","variablesReference":3,"expensive":false}]}),
-        ),
+        "stackTrace" => stack_trace_response(worker, &sources.lock().unwrap(), arguments),
+        "scopes" => {
+            let id = arguments["frameId"].as_u64().unwrap_or(1);
+            if !(1..=64).contains(&id) {
+                return Err("unknown stack frame".into());
+            }
+            Ok(json!({"scopes":[
+                {"name":"Locals","presentationHint":"locals","variablesReference":LOCALS_BASE + id,"expensive":true},
+                {"name":"Statics","variablesReference":2,"expensive":true},
+                {"name":"CPU Registers","presentationHint":"registers","variablesReference":3,"expensive":false}
+            ]}))
+        }
+        "variables" if local_index(arguments).is_some() => {
+            let index = local_index(arguments).unwrap();
+            let WorkerReply::Locals(values) = worker.call(WorkerCommand::ReadLocals(index))? else {
+                return Err("unexpected locals reply".into());
+            };
+            Ok(json!({"variables":values.into_iter().map(|item| json!({
+                "name": item.name,
+                "value": item.value,
+                "type": item.type_name,
+                "variablesReference": 0,
+                "presentationHint": {"attributes": ["readOnly"]},
+                "memoryReference": item.address.map(|address| format!("0x{address:08x}")),
+            })).collect::<Vec<_>>() }))
+        }
         "variables" if arguments.get("variablesReference").and_then(Value::as_i64) == Some(3) => {
             match worker.call(WorkerCommand::ReadRegisters)? {
                 WorkerReply::Registers(registers) => Ok(
@@ -407,26 +430,20 @@ fn handle_request(
         }
         "variables" if arguments.get("variablesReference").and_then(Value::as_i64)
             .is_some_and(|reference| reference == 2 || reference >= 4) => {
-            static_variables_response(worker, &catalog.lock().unwrap(), arguments)
+            static_variables_response(worker, catalog, arguments)
         }
-        "variables" => variables_response(&catalog.lock().unwrap(), arguments),
-        "evaluate" => evaluate(worker, &catalog.lock().unwrap(), arguments),
+        "variables" => Ok(json!({"variables":[]})),
+        "evaluate" => evaluate(worker, catalog, arguments),
         "setVariable" => {
             require_debug_control(*plot_only, "variable write")?;
-            let catalog = catalog.lock().unwrap();
             let name = arguments.get("name").and_then(Value::as_str).unwrap_or_default();
             let reference = arguments.get("variablesReference").and_then(Value::as_u64).unwrap_or(2);
-            let mut containers = Vec::new();
-            collect_variable_containers(&catalog, &mut containers);
-            let children = if reference == 2 { catalog.as_slice() } else {
-                &containers.get(reference.checked_sub(4).ok_or("invalid variable reference")? as usize)
-                    .ok_or("unknown variable reference")?.children
-            };
+            let children = catalog.children(reference)?;
             let variable = children.iter().find(|item| item.name == name || item.expression == name)
                 .ok_or_else(|| format!("unknown child variable: {name}"))?;
             set_named_value_direct(
                 worker,
-                &catalog,
+                catalog,
                 &variable.id,
                 arguments
                     .get("value")
@@ -438,7 +455,7 @@ fn handle_request(
             require_debug_control(*plot_only, "expression write")?;
             set_named_value_direct(
                 worker,
-                &catalog.lock().unwrap(),
+                catalog,
                 arguments
                     .get("expression")
                     .and_then(Value::as_str)
@@ -479,11 +496,12 @@ fn handle_request(
                 })
                 .collect::<Vec<_>>();
             drop(source_index);
-            breakpoint_sets.lock().unwrap().insert(
+            replace_breakpoints(
+                breakpoint_sets,
                 format!("source:{path}"),
                 resolved.iter().flatten().map(|line| line.address).collect(),
-            );
-            install_breakpoints(worker, breakpoint_sets)?;
+                |items| worker.call(WorkerCommand::SetBreakpoints(items)).map(|_| ()),
+            )?;
             Ok(
                 json!({"breakpoints":resolved.into_iter().enumerate().map(|(index, line)| match line {
                 Some(line) => json!({"id":index+1,"verified":true,"line":line.line,"instructionReference":format!("0x{:08x}",line.address)}),
@@ -513,33 +531,28 @@ fn handle_request(
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|item| {
-                    item.get("instructionReference")
-                        .and_then(Value::as_str)
-                        .and_then(parse_address)
-                        .map(|address| Breakpoint { address })
+                .map(|item| {
+                    let address = reference_address(item, "instructionReference")?;
+                    Ok::<_, String>(Breakpoint { address: address & !1 })
                 })
-                .collect();
-            breakpoint_sets.lock().unwrap().insert(
+                .collect::<Result<_, _>>()?;
+            replace_breakpoints(
+                breakpoint_sets,
                 "instruction".into(),
                 items.iter().map(|item| item.address).collect(),
-            );
-            install_breakpoints(worker, breakpoint_sets)?;
+                |items| worker.call(WorkerCommand::SetBreakpoints(items)).map(|_| ()),
+            )?;
             Ok(
                 json!({"breakpoints":items.iter().enumerate().map(|(index, item)| json!({"id":index+1,"verified":true,"instructionReference":format!("0x{:08x}",item.address)})).collect::<Vec<_>>() }),
             )
         }
         "readMemory" => {
-            let address = arguments
-                .get("memoryReference")
-                .and_then(Value::as_str)
-                .and_then(parse_address)
-                .ok_or_else(|| "invalid memoryReference".to_owned())?
-                + arguments.get("offset").and_then(Value::as_i64).unwrap_or(0) as u64;
-            let count = arguments.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let address = reference_address(arguments, "memoryReference")?;
+            let count = arguments["count"].as_u64().ok_or("invalid memory count")?;
+            check_memory_range(address, count)?;
             match worker.call(WorkerCommand::ReadMemory {
                 address,
-                length: count,
+                length: count as usize,
             })? {
                 WorkerReply::Memory(bytes) => Ok(
                     json!({"address":format!("0x{address:x}"),"data":base64::engine::general_purpose::STANDARD.encode(bytes)}),
@@ -549,12 +562,7 @@ fn handle_request(
         }
         "writeMemory" => {
             require_debug_control(*plot_only, "memory write")?;
-            let address = arguments
-                .get("memoryReference")
-                .and_then(Value::as_str)
-                .and_then(parse_address)
-                .ok_or_else(|| "invalid memoryReference".to_owned())?
-                + arguments.get("offset").and_then(Value::as_i64).unwrap_or(0) as u64;
+            let address = reference_address(arguments, "memoryReference")?;
             let data = base64::engine::general_purpose::STANDARD
                 .decode(
                     arguments
@@ -564,25 +572,13 @@ fn handle_request(
                 )
                 .map_err(|error| error.to_string())?;
             let count = data.len();
+            check_memory_range(address, count as u64)?;
             let (_, auto_paused) = with_auto_pause(worker, state, || {
                 worker.call(WorkerCommand::WriteMemory { address, data })
             })?;
             Ok(json!({"bytesWritten":count,"autoPaused":auto_paused}))
         }
-        "disassemble" => {
-            let address = arguments
-                .get("memoryReference")
-                .and_then(Value::as_str)
-                .and_then(parse_address)
-                .unwrap_or(0);
-            let count = arguments
-                .get("instructionCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            Ok(
-                json!({"instructions":(0..count).map(|index| json!({"address":format!("0x{:08x}",address+index*2),"instructionBytes":"00bf","instruction":"nop"})).collect::<Vec<_>>() }),
-            )
-        }
+        "disassemble" => disassembly::request(worker, &sources.lock().unwrap(), arguments),
         "studio/coreRegisters" => match worker.call(WorkerCommand::ReadRegisters)? {
             WorkerReply::Registers(registers) => Ok(json!({ "registers": registers })),
             _ => Err("unexpected register reply".into()),
@@ -597,31 +593,27 @@ fn handle_request(
                 .map_err(|error| format!("failed to load {path}: {error:#}"))
         }
         "studio/getState" => Ok(json!(state.lock().unwrap().clone())),
-        "studio/getCatalog" => Ok(json!({"variables":catalog.lock().unwrap().clone()})),
+        "studio/getCatalog" => Ok(json!({"variables":&catalog.roots})),
         "studio/readValues" => {
-            let descriptors = catalog.lock().unwrap();
             let selected = arguments
                 .get("ids")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter_map(|id| find_variable(&descriptors, id).cloned())
+                .filter_map(|id| catalog.find(id))
                 .collect::<Vec<_>>();
             read_descriptor_values(worker, selected)
         }
-        "studio/writeValue" => set_named_value_direct(
-            worker,
-            &catalog.lock().unwrap(),
-            arguments
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            arguments
-                .get("value")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ),
+        "studio/writeValue" => {
+            require_debug_control(*plot_only, "variable write")?;
+            set_named_value_direct(
+                worker,
+                catalog,
+                arguments.get("id").and_then(Value::as_str).unwrap_or_default(),
+                arguments.get("value").and_then(Value::as_str).unwrap_or_default(),
+            )
+        }
         "studio/readRegisters" => {
             let watches = arguments
                 .get("registers")
@@ -660,7 +652,6 @@ fn handle_request(
                 .get("requestedSamplesPerSecond")
                 .and_then(Value::as_u64)
                 .unwrap_or(1_000) as u32;
-            let descriptors = catalog.lock().unwrap();
             let resolve_watches = |key: &str| -> Vec<WatchSpec> {
                 arguments
                     .get(key)
@@ -668,7 +659,7 @@ fn handle_request(
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .filter_map(|id| find_variable(&descriptors, id))
+                    .filter_map(|id| catalog.find(id))
                     .filter(|item| is_addressable(item))
                     .map(watch_for)
                     .collect()
@@ -680,7 +671,6 @@ fn handle_request(
                 .and_then(Value::as_u64)
                 .unwrap_or(20)
                 .clamp(1, 1_000) as u32;
-            drop(descriptors);
             worker.call(WorkerCommand::SetSubscriptions {
                 watches,
                 requested_hz,
@@ -708,6 +698,11 @@ fn handle_request(
                 verify,
                 reset_after,
             })?)?;
+            breakpoint_sets.lock().unwrap().clear();
+            *entry_address = None;
+            if !mock {
+                load_image_symbols(worker, catalog, sources, Some(path), true)?;
+            }
             Ok(json!({}))
         }
         "studio/benchmark" => {
@@ -735,6 +730,35 @@ fn require_debug_control(plot_only: bool, operation: &str) -> Result<(), String>
     } else {
         Ok(())
     }
+}
+
+// A replacement image invalidates every address, even when the path did not
+// change. A raw BIN/HEX has no DWARF, so leave the new catalog empty.
+fn load_image_symbols(
+    worker: &WorkerHandle,
+    catalog: &mut Catalog,
+    sources: &Mutex<SourceIndex>,
+    program: Option<&str>,
+    debug: bool,
+) -> Result<(), String> {
+    *catalog = Catalog::default();
+    *sources.lock().unwrap() = SourceIndex::default();
+    let Some(program) = program else { return Ok(()) };
+    let path = PathBuf::from(program);
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(extension.as_str(), "elf" | "axf" | "out") {
+        return Ok(());
+    }
+    if let Ok(variables) = load_elf_data_symbols(program) {
+        *catalog = Catalog::new(variables);
+    }
+    if let Ok(index) = load_source_index(&path) {
+        if debug && !index.executable_lines.is_empty() {
+            worker.call(WorkerCommand::LoadDebugInfo(path))?;
+        }
+        *sources.lock().unwrap() = index;
+    }
+    Ok(())
 }
 
 fn parse_probe_config(chip: &str, probe: &Value) -> ProbeConfig {
@@ -775,17 +799,56 @@ fn expect_state(reply: WorkerReply) -> Result<SessionState, String> {
     }
 }
 fn parse_address(value: &str) -> Option<u64> {
-    u64::from_str_radix(value.trim_start_matches("0x"), 16)
-        .ok()
-        .or_else(|| value.parse().ok())
+    let value = value.trim();
+    let digits = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")).unwrap_or(value);
+    u64::from_str_radix(digits, 16).ok()
 }
 
-fn stack_trace_response(worker: &WorkerHandle, sources: &SourceIndex) -> Result<Value, String> {
+fn reference_address(args: &Value, key: &str) -> Result<u64, String> {
+    let offset = match args.get("offset") {
+        Some(offset) => offset.as_i64().ok_or("invalid byte offset")?,
+        None => 0,
+    };
+    args[key].as_str()
+        .and_then(parse_address)
+        .and_then(|address| address.checked_add_signed(offset))
+        .filter(|&address| address <= u32::MAX as u64)
+        .ok_or_else(|| format!("invalid {key} or offset"))
+}
+
+fn check_memory_range(address: u64, count: u64) -> Result<(), String> {
+    if count > 16 * 1024 * 1024 || address + count > 1_u64 << 32 {
+        return Err("invalid Cortex-M memory range (maximum 16 MiB per request)".into());
+    }
+    Ok(())
+}
+
+fn stack_trace_response(worker: &WorkerHandle, sources: &SourceIndex, arguments: &Value) -> Result<Value, String> {
+    let start = arguments["startFrame"].as_u64().unwrap_or(0) as usize;
+    let count = arguments["levels"].as_u64().filter(|&levels| levels > 0).unwrap_or(64) as usize;
+    if let Ok(WorkerReply::Stack(frames)) = worker.call(WorkerCommand::StackTrace) {
+        if !frames.is_empty() {
+            let total = frames.len();
+            let rows = frames.into_iter().enumerate().skip(start).take(count).map(|(i, frame)| {
+                let mut row = json!({
+                    "id":i + 1, "name":frame.name, "line":frame.line.unwrap_or(1).max(1), "column":1,
+                    "instructionPointerReference":format!("0x{:08x}", frame.pc),
+                });
+                if let Some(path) = frame.path {
+                    row["source"] = json!({ "name":path.rsplit(['/', '\\']).next(), "path":path });
+                }
+                row
+            }).collect::<Vec<_>>();
+            return Ok(json!({"stackFrames":rows,"totalFrames":total}));
+        }
+    }
+    // Stripped images and targets lacking unwind rules still have a PC.
+    if start > 0 { return Ok(json!({"stackFrames":[],"totalFrames":1})); }
     let registers = match worker.call(WorkerCommand::ReadRegisters)? {
         WorkerReply::Registers(registers) => registers,
         _ => return Err("unexpected register reply while building stack trace".into()),
     };
-    let address = program_counter(&registers).unwrap_or(0x0800_0000);
+    let address = program_counter(&registers).ok_or("Program counter unavailable")?;
     let frame = if let Some(row) = resolve_instruction(sources, address) {
         let source_path = if cfg!(windows) {
             row.path.replace('/', "\\")
@@ -828,27 +891,39 @@ fn program_counter(registers: &[RegisterValue]) -> Option<u64> {
 
 fn read_descriptor_values(
     worker: &WorkerHandle,
-    descriptors: Vec<VariableDescriptor>,
+    descriptors: Vec<&VariableDescriptor>,
 ) -> Result<Value, String> {
-    let watches = descriptors
-        .iter()
-        .filter(|item| is_addressable(item))
-        .map(watch_for)
-        .collect::<Vec<_>>();
-    let values = match worker.call(WorkerCommand::ReadValues(watches.clone()))? {
+    let selected = descriptors.into_iter().filter(|item| is_addressable(item)).collect::<Vec<_>>();
+    let watches = selected.iter().map(|item| watch_for(item)).collect();
+    let values = match worker.call(WorkerCommand::ReadValues(watches))? {
         WorkerReply::Values(values) => values,
         _ => return Err("unexpected variable-value reply".into()),
     };
-    Ok(
-        json!({"values":watches.into_iter().zip(values).map(|(watch, value)| json!({"id":watch.id,"value":value})).collect::<Vec<_>>() }),
-    )
+    Ok(json!({"values":selected.into_iter().zip(values).map(|(item, value)| json!({"id":item.id,"value":value})).collect::<Vec<_>>() }))
 }
 
-fn install_breakpoints(
-    worker: &WorkerHandle,
+fn replace_breakpoints(
     breakpoint_sets: &Arc<Mutex<HashMap<String, Vec<u64>>>>,
+    key: String,
+    addresses: Vec<u64>,
+    mut install: impl FnMut(Vec<Breakpoint>) -> Result<(), String>,
 ) -> Result<(), String> {
-    worker.call(WorkerCommand::SetBreakpoints(breakpoint_list(breakpoint_sets)))?;
+    // DAP updates one source (or the instruction list) at a time. A failure
+    // must leave the last confirmed sets for all other requests intact.
+    let previous = breakpoint_sets.lock().unwrap().insert(key.clone(), addresses);
+    if let Err(error) = install(breakpoint_list(breakpoint_sets)) {
+        let mut sets = breakpoint_sets.lock().unwrap();
+        if let Some(previous) = previous {
+            sets.insert(key, previous);
+        } else {
+            sets.remove(&key);
+        }
+        drop(sets);
+        return match install(breakpoint_list(breakpoint_sets)) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(format!("{error}; could not restore breakpoints: {rollback}")),
+        };
+    }
     Ok(())
 }
 
@@ -870,32 +945,23 @@ fn breakpoint_list(
         .collect()
 }
 
-fn variables_response(catalog: &[VariableDescriptor], arguments: &Value) -> Result<Value, String> {
-    let reference = arguments
-        .get("variablesReference")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let values = match reference {
-        1 => vec![json!({"name":"tick","value":"0","type":"uint32_t","variablesReference":0,"memoryReference":"0x20000010"})],
-        2 => catalog.iter().map(|item| json!({"name":item.name,"evaluateName":item.expression,"value":"0","type":item.type_name,"variablesReference":0,"memoryReference":item.address.map(|address| format!("0x{address:x}"))})).collect(),
-        3 => vec![json!({"name":"r0","value":"0x00000000","type":"uint32_t","variablesReference":0}),json!({"name":"pc","value":"0x08000000","type":"uint32_t","variablesReference":0}),json!({"name":"xPSR","value":"0x01000000","type":"uint32_t","variablesReference":0})],
-        _ => Vec::new(),
-    };
-    Ok(json!({"variables":values}))
+// Keep per-frame references separate from the nested static variable tree.
+const LOCALS_BASE: u64 = 1_000_000_000;
+
+fn local_index(arguments: &Value) -> Option<usize> {
+    let reference = arguments["variablesReference"].as_u64()?;
+    if reference == 1 { return Some(0); } // older clients' top-frame locals
+    let frame = reference.checked_sub(LOCALS_BASE)?;
+    (1..=64).contains(&frame).then(|| frame as usize - 1)
 }
 
 fn static_variables_response(
     worker: &WorkerHandle,
-    catalog: &[VariableDescriptor],
+    catalog: &Catalog,
     arguments: &Value,
 ) -> Result<Value, String> {
-    let mut containers = Vec::new();
-    collect_variable_containers(catalog, &mut containers);
     let reference = arguments.get("variablesReference").and_then(Value::as_u64).unwrap_or(2);
-    let children = if reference == 2 { catalog } else {
-        &containers.get(reference.saturating_sub(4) as usize)
-            .ok_or_else(|| format!("unknown variable reference: {reference}"))?.children
-    };
+    let children = catalog.children(reference)?;
     let descriptors = children.iter().filter(|item| {
         match arguments.get("filter").and_then(Value::as_str) {
             Some("indexed") => item.name.starts_with('['),
@@ -914,7 +980,6 @@ fn static_variables_response(
         WorkerReply::Values(values) => values,
         _ => return Err("unexpected static value reply".into()),
     }};
-    let references = containers.iter().enumerate().map(|(index, item)| (item.id.as_str(), index + 4)).collect::<HashMap<_, _>>();
     let mut values = values.into_iter();
     Ok(json!({"variables":descriptors.into_iter().map(|item| {
         let value = if !item.children.is_empty() { format!("{} {{…}}", item.type_name) }
@@ -926,7 +991,7 @@ fn static_variables_response(
             "evaluateName":item.expression,
             "value":value,
             "type":item.type_name,
-            "variablesReference":references.get(item.id.as_str()).copied().unwrap_or(0),
+            "variablesReference":catalog.reference(item),
             "namedVariables":item.children.iter().filter(|child| !child.name.starts_with('[')).count(),
             "indexedVariables":item.children.iter().filter(|child| child.name.starts_with('[')).count(),
             "memoryReference":item.address.map(|address| format!("0x{address:x}")),
@@ -936,17 +1001,15 @@ fn static_variables_response(
 
 fn evaluate(
     worker: &WorkerHandle,
-    catalog: &[VariableDescriptor],
+    catalog: &Catalog,
     arguments: &Value,
 ) -> Result<Value, String> {
     let source = arguments
         .get("expression")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if let Some(item) = find_variable(catalog, source).filter(|item| !item.children.is_empty()) {
-        let mut containers = Vec::new();
-        collect_variable_containers(catalog, &mut containers);
-        let reference = containers.iter().position(|container| container.id == item.id).unwrap() + 4;
+    if let Some(item) = catalog.find(source).filter(|item| !item.children.is_empty()) {
+        let reference = catalog.reference(item);
         return Ok(json!({
             "result":format!("{} {{…}}", item.type_name), "type":item.type_name,
             "variablesReference":reference,
@@ -962,7 +1025,7 @@ fn evaluate(
     names.dedup();
     let descriptors = names
         .iter()
-        .map(|name| find_variable(catalog, name).ok_or_else(|| format!("unknown variable: {name}")))
+        .map(|name| catalog.find(name).ok_or_else(|| format!("unknown variable: {name}")))
         .collect::<Result<Vec<_>, _>>()?;
     let samples = match worker.call(WorkerCommand::ReadValues(
         descriptors.iter().map(|item| watch_for(item)).collect(),
@@ -970,22 +1033,18 @@ fn evaluate(
         WorkerReply::Values(values) => values,
         _ => return Err("unexpected evaluate reply".into()),
     };
-    let values = descriptors
-        .into_iter()
-        .zip(samples)
-        .map(|(item, value)| (item.expression.clone(), value))
-        .collect();
+    let values = names.into_iter().zip(samples).collect();
     let value = evaluate_expression(&expression, &values).map_err(|error| error.to_string())?;
     Ok(json!({"result":value.to_string(),"variablesReference":0,"type":"number"}))
 }
 
 fn set_named_value(
     worker: &WorkerHandle,
-    catalog: &[VariableDescriptor],
+    catalog: &Catalog,
     name: &str,
     source: &str,
 ) -> Result<Value, String> {
-    let item = find_variable(catalog, name).ok_or_else(|| format!("unknown variable: {name}"))?;
+    let item = catalog.find(name).ok_or_else(|| format!("unknown variable: {name}"))?;
     if !item.writable {
         return Err(format!("{} is read-only", item.name));
     }
@@ -1012,7 +1071,7 @@ fn set_named_value(
 
 fn set_named_value_direct(
     worker: &WorkerHandle,
-    catalog: &[VariableDescriptor],
+    catalog: &Catalog,
     name: &str,
     source: &str,
 ) -> Result<Value, String> {
@@ -1088,32 +1147,6 @@ fn is_addressable(item: &VariableDescriptor) -> bool {
     item.address.is_some() || item.pointer_address.is_some()
 }
 
-fn find_variable<'a>(
-    catalog: &'a [VariableDescriptor],
-    query: &str,
-) -> Option<&'a VariableDescriptor> {
-    for item in catalog {
-        if item.id == query || item.name == query || item.expression == query {
-            return Some(item);
-        }
-        if let Some(found) = find_variable(&item.children, query) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn collect_variable_containers<'a>(
-    catalog: &'a [VariableDescriptor],
-    output: &mut Vec<&'a VariableDescriptor>,
-) {
-    for item in catalog {
-        if !item.children.is_empty() {
-            output.push(item);
-            collect_variable_containers(&item.children, output);
-        }
-    }
-}
 fn format_scalar(value: f64, kind: ScalarKind) -> String {
     match kind {
         ScalarKind::Float32 | ScalarKind::Float64 => format!("{value:.8}"),
@@ -1318,6 +1351,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_breakpoint_update_restores_previous_instructions_and_preserves_sources() {
+        let sets = Arc::new(Mutex::new(HashMap::from([
+            ("source:main.c".to_owned(), vec![4, 2]),
+            ("instruction".to_owned(), vec![4, 8]),
+        ])));
+        let mut writes = Vec::new();
+        let result = replace_breakpoints(&sets, "instruction".into(), vec![10, 12], |items| {
+            writes.push(items.into_iter().map(|bp| bp.address).collect::<Vec<_>>());
+            if writes.len() == 1 { Err("FPB full".into()) } else { Ok(()) }
+        });
+        assert_eq!(result.unwrap_err(), "FPB full");
+        assert_eq!(writes, [vec![2, 4, 10, 12], vec![2, 4, 8]]);
+        assert_eq!(sets.lock().unwrap()["instruction"], [4, 8]);
+    }
+
+    #[test]
+    fn dap_addresses_allow_negative_offsets_and_reject_overflow() {
+        let address = |base: &str, offset: i64| {
+            reference_address(&json!({"memoryReference":base, "offset":offset}), "memoryReference")
+        };
+        assert_eq!(address("0X20000004", -4).unwrap(), 0x2000_0000);
+        assert!(address("0x0", -4).is_err());
+        assert!(address("0xffffffff", 1).is_err());
+        assert!(check_memory_range(0xffff_fffc, 4).is_ok());
+        assert!(check_memory_range(0xffff_fffc, 5).is_err());
+        assert!(check_memory_range(0, u64::MAX).is_err());
+    }
+
+    #[test]
     fn probe_config_parses_under_reset_as_an_explicit_opt_in() {
         let normal = parse_probe_config("STM32H723VG", &json!({}));
         assert!(!normal.connect_under_reset);
@@ -1373,7 +1435,7 @@ mod tests {
             writable: true, children: Vec::new(),
         };
         assert_eq!(resolve_descriptor_address(&worker, &item).unwrap(), u64::from(pointee) + 4);
-        let written = set_named_value(&worker, std::slice::from_ref(&item), &item.id, "3.5").unwrap();
+        let written = set_named_value(&worker, &Catalog::new(vec![item.clone()]), &item.id, "3.5").unwrap();
         assert_eq!(written["numericValue"], 3.5);
         let bytes = match worker.call(WorkerCommand::ReadMemory { address: u64::from(pointee) + 4, length: 4 }).unwrap() {
             WorkerReply::Memory(bytes) => bytes,

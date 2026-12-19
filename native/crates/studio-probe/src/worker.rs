@@ -33,9 +33,26 @@ pub struct ProbeConfig {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StepKind {
+    Instruction,
     In,
     Over,
     Out,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StackEntry {
+    pub name: String,
+    pub pc: u64,
+    pub path: Option<String>,
+    pub line: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalValue {
+    pub name: String,
+    pub value: String,
+    pub type_name: String,
+    pub address: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +95,9 @@ pub enum WorkerCommand {
         timeout: Duration,
     },
     SetBreakpoints(Vec<Breakpoint>),
+    LoadDebugInfo(PathBuf),
+    StackTrace,
+    ReadLocals(usize),
     ReadRegisters,
     ReadValues(Vec<WatchSpec>),
     ReadMemory {
@@ -115,6 +135,8 @@ pub enum WorkerReply {
     Ok,
     State(SessionState),
     Registers(Vec<RegisterValue>),
+    Stack(Vec<StackEntry>),
+    Locals(Vec<LocalValue>),
     Values(Vec<f64>),
     Memory(Vec<u8>),
     Benchmark(AcquisitionStats),
@@ -130,7 +152,7 @@ pub enum WorkerEvent {
     Error(String),
 }
 
-pub trait Backend: Send + 'static {
+pub trait Backend: 'static {
     fn name(&self) -> String;
     fn catalog(&self) -> Vec<VariableDescriptor> {
         Vec::new()
@@ -147,6 +169,13 @@ pub trait Backend: Send + 'static {
     fn resume(&mut self) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
     fn step(&mut self, kind: StepKind) -> Result<(), String>;
+    fn load_debug_info(&mut self, _path: &std::path::Path) {}
+    fn stack_trace(&mut self) -> Result<Vec<StackEntry>, String> {
+        Ok(Vec::new())
+    }
+    fn read_locals(&mut self, _frame: usize) -> Result<Vec<LocalValue>, String> {
+        Ok(Vec::new())
+    }
     fn set_breakpoints(&mut self, breakpoints: &[Breakpoint]) -> Result<(), String>;
     fn run_to_address(
         &mut self,
@@ -203,6 +232,14 @@ pub trait Backend: Send + 'static {
         reset_after: bool,
     ) -> Result<(), String>;
     fn sample(&mut self, watches: &[WatchSpec], frames: usize) -> Result<Vec<f64>, String>;
+
+    // A simulator needs the actual interval for this particular stream.
+    // Hardware simply performs the same reads regardless of requested rate.
+    fn sample_stream(
+        &mut self, watches: &[WatchSpec], frames: usize, _span: Duration,
+    ) -> Result<Vec<f64>, String> {
+        self.sample(watches, frames)
+    }
 }
 
 struct Envelope {
@@ -245,14 +282,28 @@ impl WorkerHandle {
     }
 }
 
-pub fn spawn_worker(backend: impl Backend) -> WorkerHandle {
+pub fn spawn_worker(backend: impl Backend + Send) -> WorkerHandle {
     let catalog = backend.catalog();
+    spawn_with_catalog(catalog, move || backend)
+}
+
+// probe-rs-debug owns non-Send DWARF data. Construct it and keep it on the
+// probe thread for the entire lifetime of the attached image.
+#[cfg(feature = "hardware")]
+pub fn spawn_probe_worker() -> WorkerHandle {
+    spawn_with_catalog(Vec::new(), crate::ProbeRsBackend::default)
+}
+
+fn spawn_with_catalog<B: Backend>(
+    catalog: Vec<VariableDescriptor>,
+    create: impl FnOnce() -> B + Send + 'static,
+) -> WorkerHandle {
     let (urgent_tx, urgent_rx) = bounded(32);
     let (normal_tx, normal_rx) = bounded(256);
     let (event_tx, event_rx) = bounded(64);
     thread::Builder::new()
         .name("studio-probe".into())
-        .spawn(move || run_worker(Box::new(backend), urgent_rx, normal_rx, event_tx))
+        .spawn(move || run_worker(Box::new(create()), urgent_rx, normal_rx, event_tx))
         .expect("spawn probe worker");
     WorkerHandle {
         urgent: urgent_tx,
@@ -282,53 +333,41 @@ fn run_worker(
     let mut sampled_frames = 0_u64;
     let mut previous_acquisition_end_ns = None;
     let mut frame_cost_ns = None;
+    let mut health = StreamHealth::default();
+    let mut status_error = None;
     let mut next_status_poll = Instant::now();
     let mut running = true;
     while running {
-        let acquisition_timer = after(acquisition_wait(
+        // Sleep until the earliest real deadline. The two command channels
+        // can still interrupt this wait immediately (pause, step, disconnect).
+        let wait = acquisition_wait(
             &state.target_state,
-            !watches.is_empty(),
-            requested_hz,
-        ));
-        select_biased! {
-            recv(urgent) -> message => if let Ok(envelope) = message {
-                let previous_state = state.target_state.clone();
-                let previously_acquiring = !watches.is_empty();
-                let subscriptions_changed = matches!(&envelope.command, WorkerCommand::SetSubscriptions { .. });
-                running = handle_command(&mut *backend, envelope, &events, &mut state, &mut watches, &mut requested_hz, &mut background);
-                if subscriptions_changed || state.target_state != previous_state {
-                    frame_cost_ns = None;
-                    next_acquisition = Instant::now();
-                    previous_acquisition_end_ns = None;
-                    background.previous_end_ns = None;
-                    statistics_started = Instant::now();
-                    sampled_frames = 0;
-                }
-                if status_schedule_changed(&previous_state, &state.target_state, previously_acquiring, !watches.is_empty()) {
-                    next_status_poll = schedule_next_status_poll(Instant::now(), !watches.is_empty());
-                }
-            },
-            recv(normal) -> message => if let Ok(envelope) = message {
-                let previous_state = state.target_state.clone();
-                let previously_acquiring = !watches.is_empty();
-                let subscriptions_changed = matches!(&envelope.command, WorkerCommand::SetSubscriptions { .. });
-                running = handle_command(&mut *backend, envelope, &events, &mut state, &mut watches, &mut requested_hz, &mut background);
-                if subscriptions_changed || state.target_state != previous_state {
-                    frame_cost_ns = None;
-                    next_acquisition = Instant::now();
-                    previous_acquisition_end_ns = None;
-                    background.previous_end_ns = None;
-                    statistics_started = Instant::now();
-                    sampled_frames = 0;
-                }
-                if status_schedule_changed(&previous_state, &state.target_state, previously_acquiring, !watches.is_empty()) {
-                    next_status_poll = schedule_next_status_poll(Instant::now(), !watches.is_empty());
-                }
-            },
+            Instant::now(),
+            next_status_poll,
+            (!watches.is_empty()).then_some(next_acquisition),
+            (!background.watches.is_empty()).then_some(background.next),
+        );
+        // Rust uses a high resolution waitable timer for sleep on Windows.
+        // Avoid the coarse OS timeout for short sample periods. Limit the
+        // uninterruptible portion to 1 ms even on a slow USB probe.
+        #[cfg(windows)]
+        let wait = if !watches.is_empty() && requested_hz >= 500 && !wait.is_zero()
+            && is_executing(&state.target_state)
+        {
+            thread::sleep(wait.min(Duration::from_millis(1)));
+            Duration::ZERO
+        } else {
+            wait
+        };
+        let acquisition_timer = after(wait);
+        let message = select_biased! {
+            recv(urgent) -> message => message,
+            recv(normal) -> message => message,
             recv(acquisition_timer) -> _ => {
                 if is_executing(&state.target_state) && Instant::now() >= next_status_poll {
                     match backend.target_state() {
                         Ok(observed) => {
+                            status_error = None;
                             if apply_polled_target_state(&mut state, observed) {
                                 previous_acquisition_end_ns = None;
                                 sampled_frames = 0;
@@ -339,7 +378,8 @@ fn run_worker(
                                 });
                             }
                         }
-                        Err(error) if state.last_error.as_deref() != Some(error.as_str()) => {
+                        Err(error) if status_error.as_ref() != Some(&error) => {
+                            status_error = Some(error.clone());
                             state.last_error = Some(error.clone());
                             state.revision += 1;
                             let _ = events.try_send(WorkerEvent::Error(error));
@@ -350,13 +390,16 @@ fn run_worker(
                 }
                 if is_executing(&state.target_state) && !watches.is_empty() && Instant::now() >= next_acquisition {
                     let frames = acquisition_frames(requested_hz, frame_cost_ns);
-                    next_acquisition = Instant::now() + Duration::from_secs_f64(frames as f64 / requested_hz as f64);
+                    let period = Duration::from_secs_f64(frames as f64 / requested_hz as f64);
+                    next_acquisition = next_deadline(next_acquisition, period, Instant::now());
                     let acquisition_started_ns = elapsed_ns(started);
-                    let sample_result = backend.sample(&watches, frames);
+                    let span = acquisition_started_ns.saturating_sub(previous_acquisition_end_ns.unwrap_or(acquisition_started_ns));
+                    let sample_result = backend.sample_stream(&watches, frames, Duration::from_nanos(span));
                     let acquisition_finished_ns = elapsed_ns(started);
                     frame_cost_ns = Some((acquisition_finished_ns.saturating_sub(acquisition_started_ns) / frames as u64).max(1));
                     match sample_result {
                         Ok(values) => {
+                            health.error = None;
                             let timing = measured_batch_timing(
                                 acquisition_started_ns,
                                 acquisition_finished_ns,
@@ -365,9 +408,23 @@ fn run_worker(
                             );
                             previous_acquisition_end_ns = Some(acquisition_finished_ns);
                             batch_sequence += 1;
-                            let batch = SampleBatch { protocol_version: 1, session_id: state.session_id.clone(), program_generation: state.program_generation, stream_epoch: state.stream_epoch, batch_sequence, channel_ids: watches.iter().map(|watch| watch.id.clone()).collect(), sample_count: frames as u32, start_timestamp_ns: timing.start_timestamp_ns, sample_period_ns: timing.sample_period_ns, dropped_frames: state.dropped_frames, values };
+                            let batch = SampleBatch {
+                                protocol_version: 1,
+                                session_id: state.session_id.clone(),
+                                program_generation: state.program_generation,
+                                stream_epoch: state.stream_epoch,
+                                batch_sequence,
+                                channel_ids: watches.iter().map(|watch| watch.id.clone()).collect(),
+                                sample_count: frames as u32,
+                                start_timestamp_ns: timing.start_timestamp_ns,
+                                sample_period_ns: timing.sample_period_ns,
+                                dropped_frames: health.dropped,
+                                values,
+                            };
                             sampled_frames += frames as u64;
-                            if events.try_send(WorkerEvent::Samples(batch)).is_err() { state.dropped_frames += frames as u64; }
+                            if events.try_send(WorkerEvent::Samples(batch)).is_err() {
+                                health.lost(&mut state, frames);
+                            }
                             if statistics_started.elapsed() >= Duration::from_secs(1) {
                                 state.actual_samples_per_second = sampled_frames as f64 / statistics_started.elapsed().as_secs_f64();
                                 state.revision += 1;
@@ -379,24 +436,89 @@ fn run_worker(
                                 statistics_started = Instant::now();
                             }
                         }
-                        Err(error) => { previous_acquisition_end_ns = Some(acquisition_finished_ns); state.last_error = Some(error.clone()); state.revision += 1; let _ = events.try_send(WorkerEvent::Error(error)); }
+                        Err(error) => {
+                            previous_acquisition_end_ns = None;
+                            frame_cost_ns = None;
+                            statistics_started = Instant::now();
+                            sampled_frames = 0;
+                            state.actual_samples_per_second = 0.0;
+                            health.failed(&events, &mut state, error, frames);
+                            next_acquisition = next_acquisition.max(Instant::now() + ERROR_RETRY);
+                        }
                     }
                 } else if !is_executing(&state.target_state) || watches.is_empty() {
                     previous_acquisition_end_ns = None;
-                } else if requested_hz >= 500 {
-                    // Avoid the coarse Windows timer while preserving the requested
-                    // rate as an upper bound for fast probes and the mock backend.
-                    thread::yield_now();
                 }
                 if is_executing(&state.target_state) {
                     background.sample_if_due(&mut *backend, &events, &mut state, started, &mut batch_sequence);
                 } else {
                     background.previous_end_ns = None;
                 }
+                continue;
             }
+        };
+        // Closing the adapter drops both senders. A disconnected channel is
+        // always ready and would otherwise spin forever, retaining the probe.
+        let Ok(envelope) = message else { break };
+        let previous_state = state.target_state.clone();
+        let previously_acquiring = !watches.is_empty();
+        let subscriptions_changed = matches!(&envelope.command, WorkerCommand::SetSubscriptions { .. });
+        running = handle_command(
+            &mut *backend,
+            envelope,
+            &events,
+            &mut state,
+            &mut watches,
+            &mut requested_hz,
+            &mut background,
+        );
+        if subscriptions_changed || state.target_state != previous_state {
+            health.error = None;
+            frame_cost_ns = None;
+            next_acquisition = Instant::now();
+            previous_acquisition_end_ns = None;
+            background.previous_end_ns = None;
+            statistics_started = Instant::now();
+            sampled_frames = 0;
+        }
+        if status_schedule_changed(&previous_state, &state.target_state, previously_acquiring, !watches.is_empty()) {
+            next_status_poll = schedule_next_status_poll(Instant::now(), !watches.is_empty());
         }
     }
     backend.disconnect();
+}
+
+// A missing probe or a bad address must not keep the bus busy or flood the
+// console. Count failed reads so a resumed plot leaves a gap in the data.
+const ERROR_RETRY: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct StreamHealth {
+    error: Option<String>,
+    dropped: u64,
+}
+
+impl StreamHealth {
+    fn lost(&mut self, state: &mut SessionState, frames: usize) {
+        // Report all rejected reads in the status bar, but break the plot
+        // and reset pending triggers only on the affected schedule.
+        self.dropped = self.dropped.saturating_add(frames as u64);
+        state.dropped_frames = state.dropped_frames.saturating_add(frames as u64);
+    }
+
+    fn failed(&mut self, events: &Sender<WorkerEvent>, state: &mut SessionState, error: String, frames: usize) {
+        self.lost(state, frames);
+        state.revision += 1;
+        state.last_error = Some(error.clone());
+        if self.error.as_ref() != Some(&error) {
+            self.error = Some(error.clone());
+            let _ = events.try_send(WorkerEvent::Error(error));
+        }
+        let _ = events.try_send(WorkerEvent::State {
+            state: state.clone(),
+            spontaneous_stop: false,
+        });
+    }
 }
 
 // Keep a high requested rate from turning a slow USB probe into a seconds-long
@@ -416,6 +538,7 @@ struct BackgroundAcquisition {
     hz: u32,
     next: Instant,
     previous_end_ns: Option<u64>,
+    health: StreamHealth,
 }
 
 impl Default for BackgroundAcquisition {
@@ -425,6 +548,7 @@ impl Default for BackgroundAcquisition {
             hz: 20,
             next: Instant::now(),
             previous_end_ns: None,
+            health: StreamHealth::default(),
         }
     }
 }
@@ -442,14 +566,17 @@ impl BackgroundAcquisition {
             return;
         }
         let frames = (self.hz as usize).div_ceil(500);
-        self.next = Instant::now() + Duration::from_secs_f64(frames as f64 / self.hz as f64);
+        let period = Duration::from_secs_f64(frames as f64 / self.hz as f64);
+        self.next = next_deadline(self.next, period, Instant::now());
         let begin = elapsed_ns(started);
-        let result = backend.sample(&self.watches, frames);
+        let span = begin.saturating_sub(self.previous_end_ns.unwrap_or(begin));
+        let result = backend.sample_stream(&self.watches, frames, Duration::from_nanos(span));
         let end = elapsed_ns(started);
         let timing = measured_batch_timing(begin, end, frames, self.previous_end_ns);
         self.previous_end_ns = Some(end);
         match result {
             Ok(values) => {
+                self.health.error = None;
                 *sequence += 1;
                 let batch = SampleBatch {
                     protocol_version: 1,
@@ -461,17 +588,17 @@ impl BackgroundAcquisition {
                     sample_count: frames as u32,
                     start_timestamp_ns: timing.start_timestamp_ns,
                     sample_period_ns: timing.sample_period_ns,
-                    dropped_frames: state.dropped_frames,
+                    dropped_frames: self.health.dropped,
                     values,
                 };
                 if events.try_send(WorkerEvent::Samples(batch)).is_err() {
-                    state.dropped_frames += frames as u64;
+                    self.health.lost(state, frames);
                 }
             }
             Err(error) => {
-                state.last_error = Some(error.clone());
-                state.revision += 1;
-                let _ = events.try_send(WorkerEvent::Error(error));
+                self.previous_end_ns = None;
+                self.next = self.next.max(Instant::now() + ERROR_RETRY);
+                self.health.failed(events, state, error, frames);
             }
         }
     }
@@ -509,6 +636,7 @@ fn handle_command(
             Ok(WorkerReply::State(state.clone()))
         }
         WorkerCommand::Halt => backend.halt().map(|()| {
+            state.actual_samples_per_second = 0.0;
             state.target_state = TargetState::Halted {
                 reason: "pause".into(),
             };
@@ -553,6 +681,12 @@ fn handle_command(
         WorkerCommand::SetBreakpoints(items) => {
             backend.set_breakpoints(&items).map(|()| WorkerReply::Ok)
         }
+        WorkerCommand::LoadDebugInfo(path) => {
+            backend.load_debug_info(&path);
+            Ok(WorkerReply::Ok)
+        }
+        WorkerCommand::StackTrace => backend.stack_trace().map(WorkerReply::Stack),
+        WorkerCommand::ReadLocals(index) => backend.read_locals(index).map(WorkerReply::Locals),
         WorkerCommand::ReadRegisters => backend.read_registers().map(WorkerReply::Registers),
         WorkerCommand::ReadValues(watches) => backend.sample(&watches, 1).map(WorkerReply::Values),
         WorkerCommand::ReadMemory { address, length } => {
@@ -572,6 +706,9 @@ fn handle_command(
             verify,
             reset_after,
         } => backend.flash(&path, verify, reset_after).map(|()| {
+            watches.clear();
+            *background = BackgroundAcquisition::default();
+            state.actual_samples_per_second = 0.0;
             state.program_generation += 1;
             state.stream_epoch += 1;
             state.stop_id += 1;
@@ -597,7 +734,9 @@ fn handle_command(
             };
             *watches = next;
             *requested_hz = hz.clamp(1, 100_000);
-            Ok(WorkerReply::Ok)
+            state.actual_samples_per_second = 0.0;
+            state.revision += 1;
+            Ok(WorkerReply::State(state.clone()))
         }
         WorkerCommand::Benchmark { duration } => {
             benchmark(backend, watches, *requested_hz, duration).map(WorkerReply::Benchmark)
@@ -694,12 +833,25 @@ fn is_executing(state: &TargetState) -> bool {
 const STATUS_POLL_WITHOUT_WATCHES: Duration = Duration::from_millis(20);
 const STATUS_POLL_WHILE_ACQUIRING: Duration = Duration::from_millis(100);
 
-fn acquisition_wait(state: &TargetState, has_watches: bool, requested_hz: u32) -> Duration {
-    if is_executing(state) && has_watches && requested_hz >= 500 {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(2)
+fn acquisition_wait(
+    state: &TargetState,
+    now: Instant,
+    status: Instant,
+    primary: Option<Instant>,
+    background: Option<Instant>,
+) -> Duration {
+    if !is_executing(state) {
+        return Duration::from_secs(1);
     }
+    let next = status.min(primary.unwrap_or(status)).min(background.unwrap_or(status));
+    next.saturating_duration_since(now)
+}
+
+// Preserve cadence through small timer jitter; after a stall never replay missed
+// reads or accumulate an unbounded deficit of catch-up work.
+fn next_deadline(previous: Instant, interval: Duration, now: Instant) -> Instant {
+    let next = previous + interval;
+    if next <= now { now + interval } else { next }
 }
 
 fn schedule_next_status_poll(now: Instant, acquiring: bool) -> Instant {
@@ -783,25 +935,16 @@ fn make_session_id() -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn high_rate_acquisition_does_not_wait_for_a_coarse_os_timer() {
-        assert_eq!(
-            super::acquisition_wait(&TargetState::Running, true, 500),
-            Duration::ZERO
-        );
-        assert_eq!(
-            super::acquisition_wait(&TargetState::Running, true, 499),
-            Duration::from_millis(2)
-        );
-        assert_eq!(
-            super::acquisition_wait(
-                &TargetState::Halted {
-                    reason: "test".into(),
-                },
-                true,
-                500,
-            ),
-            Duration::from_millis(2)
-        );
+    fn waits_follow_the_first_deadline_and_skip_missed_intervals() {
+        let now = Instant::now();
+        let period = Duration::from_millis(8);
+        let status = now + Duration::from_millis(100);
+        let state = TargetState::Running;
+        assert_eq!(acquisition_wait(&state, now, status, Some(now + period), None), period);
+        assert_eq!(acquisition_wait(&state, now, status, Some(now + period), Some(now)), Duration::ZERO);
+        assert_eq!(acquisition_wait(&state, now, status, None, None), status - now);
+        assert_eq!(next_deadline(now, period, now + Duration::from_micros(100)), now + period);
+        assert_eq!(next_deadline(now, period, status), status + period);
     }
 
     #[test]
@@ -886,8 +1029,11 @@ mod tests {
             Ok(())
         }
 
-        fn sample(&mut self, _: &[WatchSpec], _: usize) -> Result<Vec<f64>, String> {
-            Ok(Vec::new())
+        fn sample(&mut self, watches: &[WatchSpec], frames: usize) -> Result<Vec<f64>, String> {
+            if watches.iter().any(|watch| watch.id == "fault") {
+                return Err("unreadable address".into());
+            }
+            Ok(vec![42.0; watches.len() * frames])
         }
     }
 
@@ -906,6 +1052,69 @@ mod tests {
             WorkerReply::State(state) => state,
             other => panic!("expected state reply, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dropping_command_channels_releases_an_idle_probe() {
+        let worker = spawn_worker(crate::MockBackend::default());
+        let events = worker.events.clone();
+        drop(worker);
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn background_faults_back_off_without_breaking_the_primary_stream() {
+        let worker = spawn_worker(StateBackend {
+            state: TargetState::Running,
+            resume_calls: Arc::new(AtomicUsize::new(0)),
+        });
+        worker.call(WorkerCommand::Connect(config())).unwrap();
+        let watch = |id: &str| WatchSpec {
+            id: id.into(),
+            address: 0x20000000,
+            pointer_address: None,
+            pointer_offset: 0,
+            byte_width: 4,
+            scalar_kind: ScalarKind::Float32,
+        };
+        worker.call(WorkerCommand::SetSubscriptions {
+            watches: vec![watch("valid")],
+            requested_hz: 1000,
+            background_watches: vec![watch("fault")],
+            background_hz: 500,
+        }).unwrap();
+        let mut reports = 0;
+        let mut last_drop = 0;
+        let mut first_failure = None;
+        let mut samples_after_failure = 0;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while last_drop < 2 {
+            match worker.events.recv_deadline(deadline).unwrap() {
+                WorkerEvent::Error(message) => {
+                    assert_eq!(message, "unreadable address");
+                    reports += 1;
+                }
+                WorkerEvent::State { state, .. } if state.dropped_frames > 0 => {
+                    let first = first_failure.get_or_insert_with(Instant::now);
+                    last_drop = state.dropped_frames;
+                    if last_drop == 2 {
+                        assert!(first.elapsed() >= ERROR_RETRY / 2);
+                    }
+                }
+                WorkerEvent::Samples(batch) if last_drop > 0 => {
+                    assert_eq!(batch.channel_ids, ["valid"]);
+                    assert_eq!(batch.dropped_frames, 0);
+                    samples_after_failure += batch.sample_count;
+                }
+                _ => {}
+            }
+        }
+        assert!(samples_after_failure > 0);
+        assert_eq!(reports, 1);
+        worker.call_urgent(WorkerCommand::Shutdown).unwrap();
     }
 
     fn collect_rates(

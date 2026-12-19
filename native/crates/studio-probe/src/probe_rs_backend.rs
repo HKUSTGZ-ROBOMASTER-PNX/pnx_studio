@@ -10,9 +10,12 @@ use probe_rs::{
     flashing::{BinOptions, DownloadOptions, FlashError, FlashProgress, Format, build_loader},
     probe::{WireProtocol, list::Lister},
 };
-use probe_rs_debug::DebugRegisters;
+use probe_rs_debug::{
+    DebugInfo, DebugRegisters, StackFrame, SteppingMode, exception_handler_for_core,
+    stack_frame::StackFrameInfo,
+};
 
-use crate::{Backend, Breakpoint, ProbeConfig, ProbeInfo, RegisterValue, StepKind, WatchSpec};
+use crate::{Backend, Breakpoint, LocalValue, ProbeConfig, ProbeInfo, RegisterValue, StackEntry, StepKind, WatchSpec};
 
 const MAX_NORMAL_RAM_GAP: usize = 32;
 // probe-rs splits at the ARM MEM-AP 1 KiB auto-increment boundary. A bounded
@@ -58,9 +61,11 @@ pub fn list_targets() -> Vec<String> {
 #[derive(Default)]
 pub struct ProbeRsBackend {
     session: Option<Session>,
+    debug_info: Option<DebugInfo>,
+    frames: Vec<StackFrame>,
     name: String,
     installed_breakpoints: BTreeSet<u64>,
-    read_plan: Option<CachedReadPlan>,
+    read_plans: ReadPlans,
     pointer_cache: PointerCache,
 }
 
@@ -105,6 +110,30 @@ struct CachedReadPlan {
     scatter_values: Vec<u32>,
     scratch: Vec<u8>,
     frame: Vec<f64>,
+}
+
+// Fast scope, background channels and the Watch pane use distinct layouts.
+// Reuse their scatter lists and scratch buffers when reads alternate. The
+// cache stores the read instructions, never a previous target value.
+#[derive(Default)]
+struct ReadPlans(Vec<CachedReadPlan>);
+
+impl ReadPlans {
+    const LIMIT: usize = 4;
+
+    fn take(&mut self, watches: &[WatchSpec]) -> CachedReadPlan {
+        match self.0.iter().rposition(|plan| plan.watches == watches) {
+            Some(index) => self.0.remove(index),
+            None => CachedReadPlan::new(watches),
+        }
+    }
+
+    fn put(&mut self, plan: CachedReadPlan) {
+        if self.0.len() >= Self::LIMIT {
+            self.0.remove(0);
+        }
+        self.0.push(plan);
+    }
 }
 
 impl CachedReadPlan {
@@ -167,6 +196,8 @@ impl Backend for ProbeRsBackend {
         self.name.clone()
     }
     fn connect(&mut self, config: &ProbeConfig) -> Result<(), String> {
+        self.debug_info = None;
+        self.frames.clear();
         self.disconnect();
         let protocol = match config.protocol.to_ascii_lowercase().as_str() {
             "swd" => WireProtocol::Swd,
@@ -228,12 +259,15 @@ impl Backend for ProbeRsBackend {
         Ok(map_core_status(status))
     }
     fn disconnect(&mut self) {
+        self.frames.clear();
+        self.debug_info = None;
         self.installed_breakpoints.clear();
-        self.read_plan = None;
+        self.read_plans = ReadPlans::default();
         self.pointer_cache.clear();
         self.session = None;
     }
     fn halt(&mut self) -> Result<(), String> {
+        self.frames.clear();
         let result = self.core()?
             .halt(Duration::from_millis(250))
             .map(|_| ())
@@ -244,6 +278,7 @@ impl Backend for ProbeRsBackend {
         result
     }
     fn resume(&mut self) -> Result<(), String> {
+        self.frames.clear();
         let mut core = self.core()?;
         let status = core
             .status()
@@ -261,6 +296,7 @@ impl Backend for ProbeRsBackend {
         result
     }
     fn reset(&mut self) -> Result<(), String> {
+        self.frames.clear();
         let result = self.core()?
             .reset_and_halt(Duration::from_millis(500))
             .map(|_| ())
@@ -270,15 +306,55 @@ impl Backend for ProbeRsBackend {
         }
         result
     }
-    fn step(&mut self, _: StepKind) -> Result<(), String> {
-        let result = self.core()?
-            .step()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-        if result.is_ok() {
-            self.pointer_cache.clear();
+    fn load_debug_info(&mut self, path: &Path) {
+        self.frames.clear();
+        // Copy the relevant sections instead of holding the ELF mapped. A
+        // subsequent Windows build must be able to replace the output file.
+        self.debug_info = std::fs::read(path).ok()
+            .and_then(|data| DebugInfo::from_raw(&data).ok());
+    }
+    fn stack_trace(&mut self) -> Result<Vec<StackEntry>, String> {
+        self.frames.clear();
+        let Some(info) = self.debug_info.as_ref() else { return Ok(Vec::new()); };
+        let mut core = self.session.as_mut().ok_or("probe is not connected")?
+            .core(0).map_err(|error| error.to_string())?;
+        if !matches!(core.status(), Ok(CoreStatus::Halted(_))) { return Ok(Vec::new()); }
+        core.spill_registers().map_err(|error| error.to_string())?;
+        let registers = DebugRegisters::from_core(&mut core);
+        let kind = core.core_type();
+        let isa = core.instruction_set().ok();
+        self.frames = unwind_frames(info, &mut core, registers, kind, isa)?;
+        stack_entries(&self.frames)
+    }
+    fn read_locals(&mut self, index: usize) -> Result<Vec<LocalValue>, String> {
+        let (Some(info), Some(frame)) = (self.debug_info.as_ref(), self.frames.get_mut(index)) else {
+            return Ok(Vec::new());
+        };
+        let mut core = self.session.as_mut().ok_or("probe is not connected")?
+            .core(0).map_err(|error| error.to_string())?;
+        if !matches!(core.status(), Ok(CoreStatus::Halted(_))) { return Ok(Vec::new()); }
+        frame_locals(info, &mut core, frame)
+    }
+    fn step(&mut self, kind: StepKind) -> Result<(), String> {
+        self.frames.clear();
+        self.pointer_cache.clear();
+        let mut core = self.session.as_mut().ok_or("probe is not connected")?
+            .core(0).map_err(|error| error.to_string())?;
+        let mode = match kind {
+            StepKind::Instruction => SteppingMode::StepInstruction,
+            StepKind::In => SteppingMode::IntoStatement,
+            StepKind::Over => SteppingMode::OverStatement,
+            StepKind::Out => SteppingMode::OutOfStatement,
+        };
+        if let Some(info) = self.debug_info.as_ref().filter(|_| !matches!(kind, StepKind::Instruction)) {
+            let (status, _) = mode.step(&mut core, info).map_err(|error| error.to_string())?;
+            if !matches!(status, CoreStatus::Halted(_)) {
+                return Err("Core did not halt after the source step".into());
+            }
+        } else {
+            core.step().map_err(|error| error.to_string())?;
         }
-        result
+        Ok(())
     }
     fn set_breakpoints(&mut self, breakpoints: &[Breakpoint]) -> Result<(), String> {
         let desired: BTreeSet<u64> = breakpoints.iter().map(|item| item.address).collect();
@@ -291,6 +367,12 @@ impl Backend for ProbeRsBackend {
             .difference(&self.installed_breakpoints)
             .copied()
             .collect();
+        if removed.is_empty() && added.is_empty() {
+            return Ok(());
+        }
+        // An exhausted FPB unit can reject the last address in a group.
+        // Track every successful write so a rollback knows what to undo.
+        let mut installed = self.installed_breakpoints.clone();
         let mut core = self.core()?;
         let status = core.status().map_err(|error| {
             format!("failed to read target state before updating breakpoints: {error:?}")
@@ -306,11 +388,13 @@ impl Backend for ProbeRsBackend {
                 core.clear_hw_breakpoint(address).map_err(|error| {
                     format!("failed to clear hardware breakpoint at 0x{address:08x}: {error:?}")
                 })?;
+                installed.remove(&address);
             }
             for address in added {
                 core.set_hw_breakpoint(address).map_err(|error| {
                     format!("failed to set hardware breakpoint at 0x{address:08x}: {error:?}")
                 })?;
+                installed.insert(address);
             }
             Ok::<(), String>(())
         })();
@@ -321,6 +405,8 @@ impl Backend for ProbeRsBackend {
         } else {
             Ok(())
         };
+        drop(core);
+        self.installed_breakpoints = installed;
         match (update_result, resume_result) {
             (Ok(()), Ok(())) => {}
             (Err(update), Ok(())) => return Err(update),
@@ -329,8 +415,6 @@ impl Backend for ProbeRsBackend {
                 return Err(format!("{update}; additionally, {resume}"));
             }
         }
-        drop(core);
-        self.installed_breakpoints = desired;
         Ok(())
     }
     fn read_registers(&mut self) -> Result<Vec<RegisterValue>, String> {
@@ -366,6 +450,9 @@ impl Backend for ProbeRsBackend {
         Ok(())
     }
     fn flash(&mut self, path: &Path, verify: bool, reset_after: bool) -> Result<(), String> {
+        self.frames.clear();
+        self.debug_info = None;
+        self.read_plans = ReadPlans::default();
         let session = self
             .session
             .as_mut()
@@ -501,14 +588,7 @@ impl Backend for ProbeRsBackend {
 
 impl ProbeRsBackend {
     fn sample_cached(&mut self, watches: &[WatchSpec], frames: usize) -> Result<Vec<f64>, String> {
-        if self
-            .read_plan
-            .as_ref()
-            .is_none_or(|plan| plan.watches != watches)
-        {
-            self.read_plan = Some(CachedReadPlan::new(watches));
-        }
-        let mut plan = self.read_plan.take().expect("read plan initialized");
+        let mut plan = self.read_plans.take(watches);
         let result = (|| {
             let mut core = self.core()?;
             let mut output = Vec::with_capacity(watches.len() * frames);
@@ -546,7 +626,7 @@ impl ProbeRsBackend {
             }
             Ok(output)
         })();
-        self.read_plan = Some(plan);
+        self.read_plans.put(plan);
         result
     }
 
@@ -557,6 +637,50 @@ impl ProbeRsBackend {
             .core(0)
             .map_err(|error| error.to_string())
     }
+}
+
+fn unwind_frames(
+    info: &DebugInfo,
+    memory: &mut impl MemoryInterface,
+    registers: DebugRegisters,
+    kind: probe_rs::CoreType,
+    isa: Option<probe_rs::InstructionSet>,
+) -> Result<Vec<StackFrame>, String> {
+    let handler = exception_handler_for_core(kind);
+    info.unwind(memory, registers, handler.as_ref(), isa, 64)
+        .map_err(|error| error.to_string())
+}
+
+fn stack_entries(frames: &[StackFrame]) -> Result<Vec<StackEntry>, String> {
+    frames.iter().map(|frame| {
+        let location = frame.source_location.as_ref();
+        Ok(StackEntry {
+            name: frame.function_name.clone(),
+            pc: frame.pc.try_into().map_err(|_| "invalid PC")?,
+            path: location.map(|row| row.path.to_string_lossy().into_owned()),
+            line: location.and_then(|row| row.line),
+        })
+    }).collect()
+}
+
+// Local evaluation can touch the target. Defer it until a paused stack
+// frame is actually inspected, never during normal sampling.
+fn frame_locals(info: &DebugInfo, memory: &mut impl MemoryInterface, frame: &mut StackFrame) -> Result<Vec<LocalValue>, String> {
+    let Some(cache) = frame.local_variables.as_mut() else { return Ok(Vec::new()); };
+    let mut root = cache.root_variable().clone();
+    let state = StackFrameInfo {
+        registers: &frame.registers,
+        frame_base: frame.frame_base,
+        canonical_frame_address: frame.canonical_frame_address,
+    };
+    info.cache_deferred_variables(cache, memory, &mut root, state)
+        .map_err(|error| error.to_string())?;
+    Ok(cache.get_children(root.variable_key()).map(|var| LocalValue {
+        name: var.name.to_string(),
+        value: var.to_string(cache),
+        type_name: var.type_name(),
+        address: var.memory_location.memory_address().ok(),
+    }).collect())
 }
 
 fn map_core_status(status: CoreStatus) -> TargetState {
@@ -680,6 +804,37 @@ fn looks_like_unreachable_target(detail: &str) -> bool {
 mod attach_diagnostics_tests {
     use super::*;
 
+    #[test]
+    fn cortex_m7_unwinds_thumb_link_register_and_dwarf_call_site() {
+        use probe_rs::{CoreDump, CoreType, InstructionSet, RegisterId, RegisterValue};
+        let image = include_bytes!("../tests/fixtures/stack.elf");
+        let info = DebugInfo::from_raw(image).unwrap();
+        let mut registers = (0..=16).map(|id| (RegisterId(id), RegisterValue::U32(0))).collect::<HashMap<_, _>>();
+        // main has pushed R7 and LR. PC is at rotate(), LR is the Thumb
+        // return address in main. Zero saved LR terminates this test stack.
+        for (id, value) in [(0, 21), (7, 0x2000_0100), (13, 0x2000_0100), (14, 0x0800_010b),
+                            (15, 0x0800_0000), (16, 0x0100_0000)] {
+            registers.insert(RegisterId(id), RegisterValue::U32(value));
+        }
+        let kind = CoreType::Armv7em;
+        let isa = InstructionSet::Thumb2;
+        let mut dump = CoreDump {
+            registers, data: vec![(0x2000_0000..0x2000_0200, vec![0;512])],
+            instruction_set: isa, core_type: kind, supports_native_64bit_access: false,
+            fpu_support: false, floating_point_register_count: None,
+        };
+        let state = DebugRegisters::from_coredump(&dump);
+        let mut raw = unwind_frames(&info, &mut dump, state, kind, Some(isa)).unwrap();
+        let frames = stack_entries(&raw).unwrap();
+        assert!(frames.len() >= 2, "{frames:#?}");
+        assert_eq!(frames[0].name, "rotate");
+        assert_eq!(frames[1].name, "main");
+        assert!(frames[0].path.as_ref().unwrap().ends_with("stack.c"));
+        assert_eq!(frames[1].line, Some(5), "{frames:#?}");
+        let locals = frame_locals(&info, &mut dump, &mut raw[0]).unwrap();
+        assert!(locals.iter().any(|item| item.name == "value" && item.value == "21"), "{locals:#?}");
+    }
+
     fn config(connect_under_reset: bool) -> ProbeConfig {
         ProbeConfig {
             chip: "ExampleTarget".into(),
@@ -755,6 +910,28 @@ mod attach_diagnostics_tests {
             byte_width,
             scalar_kind,
         }
+    }
+
+    #[test]
+    fn reuses_alternating_read_plans_and_bounds_cache_size() {
+        let mut plans = ReadPlans::default();
+        let fast = [watch("fast", 0x2000_0000, 4, ScalarKind::Float32)];
+        let slow = [watch("slow", 0x2000_0100, 4, ScalarKind::Float32)];
+        let plan = plans.take(&fast);
+        let original = plan.frame.as_ptr();
+        plans.put(plan);
+        let plan = plans.take(&slow);
+        plans.put(plan);
+        let plan = plans.take(&fast);
+        assert_eq!(original, plan.frame.as_ptr());
+        plans.put(plan);
+        for n in 1..20 {
+            let moved = [watch("fast", 0x2000_0000 + 4 * n, 4, ScalarKind::Float32)];
+            let plan = plans.take(&moved);
+            assert_eq!(plan.watches, moved);
+            plans.put(plan);
+        }
+        assert_eq!(plans.0.len(), ReadPlans::LIMIT);
     }
 
     #[test]

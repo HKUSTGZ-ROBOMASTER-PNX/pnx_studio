@@ -31,6 +31,10 @@
     ],
     "extraResources": [
       {
+        "from": "assets/licenses",
+        "to": "licenses"
+      },
+      {
         "from": "plugins",
         "to": "plugins"
       },

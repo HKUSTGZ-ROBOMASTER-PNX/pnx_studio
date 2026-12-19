@@ -1,17 +1,24 @@
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, path::Path, time::{Duration, Instant}};
 
 use studio_core::{ScalarKind, VariableDescriptor};
 
 use crate::{Backend, Breakpoint, ProbeConfig, RegisterValue, StepKind, WatchSpec};
+use crate::mock_acquisition as acquisition;
 
 /// Synthetic 64x48 RGB565 frame buffer so image views have something to show.
 pub const MOCK_FRAME_ADDRESS: u64 = 0x2001_0000;
 pub const MOCK_FRAME_WIDTH: u64 = 64;
 pub const MOCK_FRAME_HEIGHT: u64 = 48;
 const MOCK_ENTRY_PC: u64 = 0x0800_0400;
+// Thumb example for the memory and disassembly views. The mock remains a
+// deterministic signal generator, not an instruction set emulator.
+const MOCK_CODE: [u8; 16] = [
+    0x10, 0xb5, 0x00, 0x20, 0x11, 0x68, 0x01, 0x30,
+    0x0a, 0x28, 0xfb, 0xd3, 0x10, 0xbd, 0x00, 0xbf,
+];
 
 pub struct MockBackend {
-    running: bool,
+    running_since: Option<Instant>,
     phase: f64,
     pc: u64,
     steps: u64,
@@ -21,7 +28,7 @@ pub struct MockBackend {
 impl Default for MockBackend {
     fn default() -> Self {
         Self {
-            running: false,
+            running_since: None,
             phase: 0.0,
             pc: MOCK_ENTRY_PC,
             steps: 0,
@@ -31,6 +38,10 @@ impl Default for MockBackend {
 }
 
 impl MockBackend {
+    fn elapsed(&self) -> f64 {
+        self.phase + self.running_since.map_or(0.0, |start| start.elapsed().as_secs_f64())
+    }
+
     /// Byte of the animated frame buffer, or `None` outside of it.
     fn frame_byte(&self, address: u64) -> Option<u8> {
         let size = MOCK_FRAME_WIDTH * MOCK_FRAME_HEIGHT * 2;
@@ -40,7 +51,7 @@ impl MockBackend {
         let offset = address - MOCK_FRAME_ADDRESS;
         let pixel = offset / 2;
         let (x, y) = ((pixel % MOCK_FRAME_WIDTH) as f64, (pixel / MOCK_FRAME_WIDTH) as f64);
-        let t = self.phase * 4.0;
+        let t = self.elapsed() * 4.0;
         let r = (((x / 9.0 + t).sin() * 0.5 + 0.5) * 31.0) as u16;
         let g = (((y / 7.0 - t * 0.7).cos() * 0.5 + 0.5) * 63.0) as u16;
         let b = ((((x + y) / 11.0 + t * 0.4).sin() * 0.5 + 0.5) * 31.0) as u16;
@@ -57,11 +68,11 @@ impl Backend for MockBackend {
         mock_catalog()
     }
     fn connect(&mut self, _: &ProbeConfig) -> Result<(), String> {
-        self.running = false;
+        self.running_since = None;
         Ok(())
     }
     fn target_state(&mut self) -> Result<studio_core::TargetState, String> {
-        Ok(if self.running {
+        Ok(if self.running_since.is_some() {
             studio_core::TargetState::Running
         } else {
             studio_core::TargetState::Halted {
@@ -70,28 +81,29 @@ impl Backend for MockBackend {
         })
     }
     fn disconnect(&mut self) {
-        self.running = false;
+        self.running_since = None;
     }
     fn halt(&mut self) -> Result<(), String> {
-        self.running = false;
+        self.phase = self.elapsed();
+        self.running_since = None;
         Ok(())
     }
     fn resume(&mut self) -> Result<(), String> {
-        self.running = true;
+        self.running_since.get_or_insert_with(Instant::now);
         Ok(())
     }
     fn reset(&mut self) -> Result<(), String> {
         self.phase = 0.0;
         self.pc = MOCK_ENTRY_PC;
         self.steps = 0;
-        self.running = false;
+        self.running_since = None;
         Ok(())
     }
     fn step(&mut self, kind: StepKind) -> Result<(), String> {
         self.phase += 0.01;
         self.steps += 1;
         self.pc += match kind {
-            StepKind::In => 2,
+            StepKind::In | StepKind::Instruction => 2,
             StepKind::Over => 4,
             StepKind::Out => 16,
         };
@@ -101,7 +113,7 @@ impl Backend for MockBackend {
         Ok(())
     }
     fn run_to_address(&mut self, _: u64, _: &[Breakpoint], _: Duration) -> Result<(), String> {
-        self.running = false;
+        self.running_since = None;
         Ok(())
     }
     fn read_registers(&mut self) -> Result<Vec<RegisterValue>, String> {
@@ -136,12 +148,20 @@ impl Backend for MockBackend {
                 .memory
                 .get(&at)
                 .copied()
+                .or_else(|| (MOCK_ENTRY_PC..MOCK_ENTRY_PC + 512).contains(&at)
+                    .then(|| MOCK_CODE[(at - MOCK_ENTRY_PC) as usize % MOCK_CODE.len()]))
                 .or_else(|| self.frame_byte(at))
                 .unwrap_or(0);
+        }
+        if acquisition::overlaps(address, data.len()) {
+            acquisition::read(address, data, self.elapsed());
         }
         Ok(())
     }
     fn write_memory(&mut self, address: u64, data: &[u8]) -> Result<(), String> {
+        if acquisition::overlaps(address, data.len()) {
+            return Err("The simulated acquisition ring is read-only".into());
+        }
         for (index, byte) in data.iter().enumerate() {
             self.memory.insert(address + index as u64, *byte);
         }
@@ -149,33 +169,43 @@ impl Backend for MockBackend {
     }
     fn flash(&mut self, path: &Path, _: bool, _: bool) -> Result<(), String> {
         if path.exists() {
-            self.phase = 0.0;
-            Ok(())
+            self.memory.clear();
+            self.reset()
         } else {
             Err(format!("program does not exist: {}", path.display()))
         }
     }
     fn sample(&mut self, watches: &[WatchSpec], frames: usize) -> Result<Vec<f64>, String> {
+        self.sample_stream(watches, frames, Duration::ZERO)
+    }
+
+    fn sample_stream(
+        &mut self, watches: &[WatchSpec], frames: usize, span: Duration,
+    ) -> Result<Vec<f64>, String> {
         let mut values = Vec::with_capacity(watches.len() * frames);
-        for _ in 0..frames {
-            self.phase += 1.0 / 1000.0;
+        let end = self.elapsed();
+        let dt = span.as_secs_f64() / frames.max(1) as f64;
+        for frame in 0..frames {
+            // Independent reads and slower subscriptions must not advance the
+            // oscillator. All streams observe the same 37 Hz / 11 Hz signals.
+            let phase = end - (frames - 1 - frame) as f64 * dt;
             for watch in watches {
                 let value = memory_value(&self.memory, watch).unwrap_or_else(|| {
                     if watch.pointer_address.is_some() { return f64::NAN; }
                     match watch.id.as_str() {
-                        "mock.sine" => (self.phase * std::f64::consts::TAU * 37.0).sin(),
-                        "mock.cosine" => (self.phase * std::f64::consts::TAU * 11.0).cos() * 0.6,
-                        "mock.ramp" => (self.phase * 2.0) % 2.0 - 1.0,
-                        "mock.noise" => pseudo_noise((self.phase * 1_000_000.0) as u64),
+                        "mock.sine" => (phase * std::f64::consts::TAU * 37.0).sin(),
+                        "mock.cosine" => (phase * std::f64::consts::TAU * 11.0).cos() * 0.6,
+                        "mock.ramp" => (phase * 2.0) % 2.0 - 1.0,
+                        "mock.noise" => pseudo_noise((phase * 1_000_000.0) as u64),
                         // Attitude in degrees: gentle motion plus a constant yaw drift,
                         // so IMU views have zero drift to show.
-                        "mock.imu.roll" => 12.0 * (self.phase * std::f64::consts::TAU * 0.23).sin(),
-                        "mock.imu.pitch" => 8.0 * (self.phase * std::f64::consts::TAU * 0.17 + 1.0).sin(),
+                        "mock.imu.roll" => 12.0 * (phase * std::f64::consts::TAU * 0.23).sin(),
+                        "mock.imu.pitch" => 8.0 * (phase * std::f64::consts::TAU * 0.17 + 1.0).sin(),
                         "mock.imu.yaw" => {
-                            let yaw = 25.0 * (self.phase * std::f64::consts::TAU * 0.05).sin() + 1.5 * self.phase;
+                            let yaw = 25.0 * (phase * std::f64::consts::TAU * 0.05).sin() + 1.5 * phase;
                             (yaw + 180.0).rem_euclid(360.0) - 180.0
                         }
-                        _ => 0.0,
+                        _ => acquisition::metadata(watch.address, phase).map_or(0.0, f64::from),
                     }
                 });
                 values.push(value);
@@ -242,9 +272,11 @@ pub fn mock_catalog() -> Vec<VariableDescriptor> {
         },
         descriptor("mock.ramp", "control.ramp", "control.ramp", 0x2000_0008),
         descriptor("mock.noise", "adc.noise", "adc.noise", 0x2000_000c),
+        acquisition::catalog(),
     ]
 }
 fn memory_value(memory: &HashMap<u64, u8>, watch: &WatchSpec) -> Option<f64> {
+    if memory.is_empty() { return None; }
     let address = if let Some(pointer_address) = watch.pointer_address {
         let bytes = (0..4).map(|index| memory.get(&(pointer_address + index)).copied()).collect::<Option<Vec<_>>>()?;
         let base = u32::from_le_bytes(bytes.try_into().ok()?) as u64;
