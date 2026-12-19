@@ -16,6 +16,8 @@ const TARGET_SYMBOLS = {
 
 let contextRef = null;
 let active = null;
+let preparing = null;
+let preview = null;
 let state = idleState();
 
 function idleState() {
@@ -57,14 +59,20 @@ function flattenVariables(items, output = []) {
 
 async function targetInfo({ mode } = {}) {
   const connected = contextRef.core.isConnected();
-  const variables = connected ? flattenVariables((await contextRef.core.request('studio/getCatalog', {})).variables) : [];
   const required = Object.entries(TARGET_SYMBOLS)
     .filter(([key]) => mode !== 'integer-test' || key === 'bufferAddress' || key === 'writeCountAddress');
-  const symbols = required.map(([key, name]) => {
-    const address = variables.find(item => item.name === name || item.expression === name || item.id === name)?.address;
+  const names = required.map(([, name]) => name);
+  let addresses = [];
+  if (connected && contextRef.core.symbolAddresses) addresses = contextRef.core.symbolAddresses(names);
+  else if (connected) {
+    const variables = flattenVariables((await contextRef.core.request('studio/getCatalog', {})).variables);
+    addresses = names.map(name => variables.find(item => item.name === name || item.expression === name || item.id === name)?.address);
+  }
+  const symbols = required.map(([key, name], index) => {
+    const address = addresses[index];
     return { key, name, address: Number.isInteger(address) && address > 0 && address <= 0xffff_ffff ? address : null };
   });
-  return { connected, symbols };
+  return { connected, symbols, simulated: !!contextRef.core.isSimulated?.() };
 }
 
 async function readMemory(address, length) {
@@ -98,6 +106,39 @@ const csvCell = value => {
 function channelNames(configured, count) {
   const source = Array.isArray(configured) ? configured : String(configured || '').split(/[,\r\n]+/);
   return Array.from({ length: count }, (_, index) => String(source[index] || '').trim() || `channel_${index}`);
+}
+
+// Retain only a tail of the already validated, saved records. Switching
+// channels in the preview never talks to the probe or affects CSV contents.
+class RingPreview {
+  constructor(labels) {
+    this.labels = labels;
+    this.rows = new Array(Math.min(512, Math.floor(32768 / labels.length)));
+    this.count = 0;
+  }
+  append(records) {
+    for (const record of records) this.rows[this.count++ % this.rows.length] = record;
+  }
+  snapshot(offset = 0) {
+    if (!Number.isInteger(offset) || offset < 0 || offset >= this.labels.length) return null;
+    const labels = this.labels.slice(offset, offset + 4);
+    const times = [], values = [];
+    let previous;
+    for (let i = Math.max(0, this.count - this.rows.length); i < this.count; i++) {
+      const row = this.rows[i % this.rows.length];
+      if (previous && ((previous.sequence + 1) >>> 0) !== row.sequence) {
+        times.push((previous.timeSeconds + row.timeSeconds) / 2);
+        for (let j = 0; j < labels.length; j++) values.push(null);
+      }
+      times.push(row.timeSeconds);
+      for (let j = 0; j < labels.length; j++) {
+        const value = row.values[offset + j];
+        values.push(Number.isFinite(value) ? value : null);
+      }
+      previous = row;
+    }
+    return { labels, times, values };
+  }
 }
 
 class CsvSink {
@@ -138,7 +179,7 @@ class CsvSink {
 function validateConfig(input) {
   const config = {
     mode: 'integer-test', capacity: 4096, batchSize: 1024, pollPeriodMs: 10, sampleRate: 1000,
-    startAt: 'latest', ...input,
+    startAt: 'latest', ...input, autoBatch: !Object.hasOwn(input, 'batchSize'),
   };
   if (!['integer-test', COMPACT_FLOAT_MODE].includes(config.mode)) throw new Error('Unknown acquisition mode');
   const counts = [['batchSize', 1, 1_000_000], ['pollPeriodMs', 1, 60_000], ['sampleRate', 1, 1_000_000]];
@@ -159,7 +200,7 @@ function delay(session, ms) {
 
 function cancelSession(session, reason = null) {
   session.cancelled = true;
-  session.cancelReason = reason;
+  session.cancelReason ??= reason;
   if (session.timer) clearTimeout(session.timer);
   session.timer = null;
   session.delayResolve?.();
@@ -191,6 +232,7 @@ async function acquisitionLoop(session) {
   try {
     while (!session.cancelled) {
       const result = await session.reader.poll();
+      if (session.cancelReason) break;
       if (result.records.length) {
         let chunk = '';
         for (const record of result.records) {
@@ -208,6 +250,7 @@ async function acquisitionLoop(session) {
           session.csvWriteTimeMs += Number(process.hrtime.bigint() - csvStarted) / 1e6;
         }
         session.savedSamples += result.records.length;
+        session.preview?.append(result.records);
         session.savedPayloadBytes += result.records.length * session.reader.frameSize;
         session.csvBytesWritten += Buffer.byteLength(chunk);
       }
@@ -236,6 +279,7 @@ async function acquisitionLoop(session) {
     try { await session.sink.close(); } catch (error) {
       state = { ...state, phase: 'error', error: `CSV close failed: ${error.message}` };
     }
+    session.release?.();
     state = { ...state, ...session.reader.metrics, ...performanceState(session) };
     if (active === session) active = null;
     publish(true);
@@ -243,20 +287,37 @@ async function acquisitionLoop(session) {
 }
 
 async function start(input = {}) {
-  if (active) throw new Error('Acquisition is already running');
+  if (active || preparing) throw new Error('Acquisition is already running');
   if (!contextRef.core.isConnected()) throw new Error('No target connected');
   const config = validateConfig(input);
-  const target = await targetInfo(config);
-  if (!target.connected) throw new Error('No target connected');
-  const missing = target.symbols.filter(symbol => symbol.address == null);
-  if (missing.length) throw new Error(`Missing acquisition symbols in the current ELF: ${missing.map(symbol => symbol.name).join(', ')}`);
-  const addresses = Object.fromEntries(target.symbols.map(({ key, address }) => [key, address]));
-  fs.mkdirSync(path.dirname(path.resolve(config.file)), { recursive: true });
-  const sink = new CsvSink(config.file);
-  state = { ...idleState(), phase: 'starting', mode: config.mode, file: config.file, ...addresses };
+  const session = { config, cancelled: false, cancelReason: null };
+  preparing = session;
+  preview = null;
+  try {
+    session.starting = prepare(session);
+    return await session.starting;
+  } finally {
+    preparing = null;
+  }
+}
+
+async function prepare(session) {
+  const { config } = session;
+  const check = () => {
+    if (session.cancelled) throw new Error(session.cancelReason || 'Acquisition cancelled');
+    if (!contextRef.core.isConnected()) throw new Error('No target connected');
+  };
+  let sink;
+  state = { ...idleState(), phase: 'starting', mode: config.mode, file: config.file };
   publish(true);
   try {
-    await sink.open();
+    const target = await targetInfo(config);
+    check();
+    if (target.simulated && config.mode !== COMPACT_FLOAT_MODE) throw new Error('The simulated target uses compact float channels with DWT timestamps');
+    const missing = target.symbols.filter(symbol => symbol.address == null);
+    if (missing.length) throw new Error(`Missing acquisition symbols in the current ELF: ${missing.map(symbol => symbol.name).join(', ')}`);
+    const addresses = Object.fromEntries(target.symbols.map(({ key, address }) => [key, address]));
+    let header;
     const acquisitionStartedAt = Date.now();
     const startupMetrics = {
       rawReadBytes: 0, readMemoryCalls: 0, readMemoryTimeMs: 0,
@@ -265,49 +326,77 @@ async function start(input = {}) {
     let layout = { capacity: config.capacity, frameSize: 8, channelCount: null, timestampFrequency: null, channelNames: [] };
     if (config.mode === COMPACT_FLOAT_MODE) {
       const channelCount = await readUint32(addresses.channelCountAddress, startupMetrics);
+      check();
       const timestampFrequency = await readUint32(addresses.timestampFrequencyAddress, startupMetrics);
+      check();
       if (!Number.isInteger(channelCount) || channelCount < 1) throw new Error(`Invalid target channel_count: ${channelCount}`);
       if (!timestampFrequency) throw new Error('Invalid target timestamp_frequency: 0');
       const frameSize = 4 + 4 * channelCount;
       const capacity = powerOfTwoCapacity(frameSize);
       if (capacity < 2) throw new Error(`Frame size ${frameSize} does not fit a usable 32 KiB ring`);
-      if (config.batchSize > capacity) throw new Error(`batchSize ${config.batchSize} exceeds computed capacity ${capacity}`);
+      const names = target.simulated && !config.channelNames ? ['signal.sine_37hz', 'signal.cosine_11hz'] : config.channelNames;
       layout = {
         capacity, frameSize, channelCount, timestampFrequency,
-        channelNames: channelNames(config.channelNames, channelCount), sequenceSource: 'read_cursor',
+        channelNames: channelNames(names, channelCount), sequenceSource: 'read_cursor',
       };
-      await sink.write(`time_s,sequence,timestamp_cycles,${layout.channelNames.map(csvCell).join(',')}\n`);
+      header = `time_s,sequence,timestamp_cycles,${layout.channelNames.map(csvCell).join(',')}\n`;
     } else {
-      if (config.batchSize > config.capacity) throw new Error(`batchSize ${config.batchSize} exceeds capacity ${config.capacity}`);
-      await sink.write('time_s,sequence,check\n');
+      header = 'time_s,sequence,check\n';
     }
+    // A 16-channel compact frame leaves room for only 256 slots. Adapt the
+    // default after reading target metadata, but never change a manual limit.
+    if (config.autoBatch) config.batchSize = Math.min(config.batchSize, layout.capacity);
+    if (config.batchSize > layout.capacity) throw new Error(`batchSize ${config.batchSize} exceeds capacity ${layout.capacity}`);
+    layout.batchSize = config.batchSize;
     const reader = new RingBufferReader({
-      readMemory, bufferAddress: addresses.bufferAddress, writeCountAddress: addresses.writeCountAddress,
+      readMemory: (address, length) => {
+        if (session.cancelReason) throw new Error(session.cancelReason);
+        return readMemory(address, length);
+      },
+      bufferAddress: addresses.bufferAddress, writeCountAddress: addresses.writeCountAddress,
       mode: config.mode, capacity: layout.capacity, batchSize: config.batchSize,
       channelCount: layout.channelCount, timestampFrequency: layout.timestampFrequency,
     });
     for (const [name, value] of Object.entries(startupMetrics)) reader.metrics[name] += value;
     const initial = await reader.initialize({ startAt: config.startAt });
-    const session = {
-      config, sink, reader, initial, startedAt: acquisitionStartedAt, cancelled: false,
-      timer: null, delayResolve: null, cancelReason: null, promise: null,
+    check();
+    // Do not open (and truncate) the user's file before validating metadata,
+    // the ring capacity and the first successful producer counter read.
+    await fs.promises.mkdir(path.dirname(path.resolve(config.file)), { recursive: true });
+    check();
+    session.release = contextRef.reserveCsvOutput?.(config.file);
+    sink = new CsvSink(config.file);
+    await sink.open();
+    await sink.write(header);
+    check();
+    preview = layout.channelCount ? new RingPreview(layout.channelNames) : null;
+    Object.assign(session, {
+      sink, reader, initial, preview, startedAt: acquisitionStartedAt,
+      timer: null, delayResolve: null, promise: null,
       savedSamples: 0, savedPayloadBytes: 0, csvBytesWritten: 0,
       csvWriteCalls: 0, csvWriteTimeMs: 0, pollWaitCount: 0, pollWaitTimeMs: 0,
-    };
+    });
     active = session;
-    state = { ...state, phase: 'running', initialWriteCount: initial.writeCount, mode: config.mode, ...layout };
+    state = { ...state, ...addresses, phase: 'running', initialWriteCount: initial.writeCount, mode: config.mode, ...layout };
     publish(true);
     session.promise = acquisitionLoop(session);
     return state;
   } catch (error) {
-    await sink.close().catch(() => {});
-    state = { ...state, phase: 'error', error: error.message || String(error) };
+    await sink?.close().catch(() => {});
+    session.release?.();
+    const phase = session.cancelReason ? 'disconnected' : session.cancelled ? 'stopped' : 'error';
+    state = { ...state, phase, error: phase === 'stopped' ? null : session.cancelReason || error.message || String(error) };
     publish(true);
     throw error;
   }
 }
 
 async function stop() {
+  if (preparing && !active) {
+    cancelSession(preparing);
+    await preparing.starting.catch(() => {});
+    return state;
+  }
   const session = active;
   if (!session) return state;
   state = { ...state, phase: 'stopping' };
@@ -323,17 +412,19 @@ exports.activate = context => {
   context.commands.register('stop', stop);
   context.commands.register('state', () => state);
   context.commands.register('targetInfo', targetInfo);
+  context.commands.register('preview', ({ offset } = {}) => preview?.snapshot(offset) || null);
   context.core.on('disconnected', event => {
-    if (!active) return;
+    if (!active && !preparing) return;
     const reason = `Debug session disconnected${event?.reason ? `: ${event.reason}` : ''}`;
-    cancelSession(active, reason);
+    cancelSession(active || preparing, reason);
   });
 };
 
 exports.deactivate = async () => {
   await stop();
+  preview = null;
   contextRef = null;
 };
 
 exports.CsvSink = CsvSink;
-exports._test = { flattenVariables, validateConfig, channelNames, acquisitionLoop };
+exports._test = { flattenVariables, validateConfig, channelNames, acquisitionLoop, RingPreview };

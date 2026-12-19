@@ -4,9 +4,25 @@
 
 The plugin supports the Phase 1 8-byte integer test stream and the Phase 2 timestamped float-channel stream from STM32H723 RAM_D1. It uses the already active debug adapter session and the existing DAP `readMemory` request. It does not create a probe connection, write target memory, halt, resume, or reset the MCU.
 
-The plugin's main-process half owns polling, ring decoding, validation, state, and the CSV stream. Its Renderer half only owns configuration and status. The pure `ring-reader.cjs` module is independent of Electron and hardware.
+The main process owns polling, ring decoding, validation, state, and the CSV stream. It validates the symbols, frame layout, batch size and initial producer counter before opening the output file. The pure `ring-reader.cjs` module is independent of Electron and hardware.
+
+In compact mode, the live preview uses the last 512 saved frames, subject to a 32,768-value memory budget. It updates about five times per second while visible. Switch between groups of four channels without issuing additional DAP reads. A jump in the inferred sequence breaks the line both in the preview and in the recording viewer. Ordinary unsigned 32-bit wrap keeps it continuous.
+
+After stopping a capture with saved samples, use **Open recording** to inspect the CSV with zoom, A/B cursors and PNG export. For Phase 2 the viewer uses `time_s` and skips the `sequence` and `timestamp_cycles` metadata columns. The file itself keeps both columns. Large captures load one page at a time. Review does not subscribe to the target. See the [workflows guide](WORKFLOWS.md) for examples.
 
 The current adapter's `writeMemory` path is deliberately not used: when the target is running, that request calls `with_auto_pause`, halts the core, writes, and resumes it. `readMemory` is not wrapped in `with_auto_pause` and goes directly through the existing worker/backend memory read.
+
+## Try it without hardware
+
+Connect to the simulated target and open **Tools → High-speed Acquisition**. Keep the default compact protocol, start acquisition and choose a CSV path. The simulated target publishes two channels at 1 kHz with a virtual 200 MHz DWT counter. Run for at least three seconds to cross the 2,048-frame ring boundary, then stop and open the recording. The mock is read-only in this SRAM region. Its clock and the rate requested by ordinary plots are independent.
+
+The desktop smoke test checks the saved timestamps, sequences and waveform values while sampling an ordinary trace at 50 kHz. It requires a built native adapter and a graphical session.
+
+```sh
+node scripts/smoke.mjs scripts/smoke/acquisition.js acquisition.png --lang zh
+```
+
+![Simulated two-channel capture](screenshots/acquisition.png)
 
 ## Phase 2 target protocol
 
@@ -26,7 +42,13 @@ capacity         = largest power of two <= maximum_frames
 slot             = write_count & (capacity - 1)
 ```
 
-The default firmware template uses two channels, so `frame_size = 12`, `capacity = 2048`, and the ring symbol occupies 24576 bytes of the 32 KiB budget. At 1000 Hz the nominal target payload rate is 12000 B/s. Studio reads the channel count and timestamp frequency once when acquisition starts, calculates the same layout, and rejects invalid metadata or a batch size larger than the calculated capacity.
+The default firmware template uses two channels, so `frame_size = 12`, `capacity = 2048`, and the ring symbol occupies 24576 bytes of the 32 KiB budget. At 1000 Hz the nominal target payload rate is 12000 B/s. Studio reads the channel count and timestamp frequency once when acquisition starts and calculates the same layout. A blank batch size selects `min(1024, capacity)`. Invalid metadata or an explicit batch size larger than the calculated capacity stops startup before opening the CSV.
+
+| Channels | Frame size | Ring slots | Bytes used | Automatic batch limit |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 12 | 2048 | 24576 | 1024 |
+| 6 | 28 | 1024 | 28672 | 1024 |
+| 16 | 68 | 256 | 17408 | 256 |
 
 The Studio mode identifier for this compact layout is `float-channels-dwt-compact`. The removed-sequence layout is not wire-compatible with the former `float-channels` mode. A saved legacy mode is deliberately rejected instead of being migrated automatically, so an old firmware image cannot silently be decoded as the compact format.
 
@@ -107,7 +129,7 @@ The recommended layout reserves the final 64 KiB of the 320 KiB RAM_D1 AXI SRAM 
 1. Compile only `stm32h723_multichannel_acquisition.cpp`, optionally defining `PNX_ACQ_CHANNEL_COUNT`; do not compile the Phase 1 producer at the same time.
 2. Merge `acquisition_ram.ld`, configure the entire `ACQ_RAM` region as non-cacheable, and call `init(SystemCoreClock)` after final clock setup.
 3. Publish a fixed-size float array from the sampling ISR. Verify all four symbols in the ELF/map and confirm the reported timestamp frequency matches the DWT core clock.
-4. Connect without halting the running target. Use the default **Compact float channels + DWT timestamp** mode, set the CSV channel names, then start a recording. Keep the default batch size `1024` and adjust the nominal diagnostic rate in **Advanced acquisition settings** if the firmware uses a different sample rate.
+4. Connect without halting the running target. Use the default **Compact float channels + DWT timestamp** mode, set the CSV channel names, then start a recording. Leave the batch size blank for automatic sizing and adjust the nominal diagnostic rate in **Advanced acquisition settings** if the firmware uses a different sample rate.
 5. Confirm the displayed frame size/capacity, actual sample rate, period statistics, peak backlog, and error counters. Independently verify CSV timestamp deltas and float values.
 
 ## Phase 1 hardware test procedure

@@ -487,3 +487,91 @@ test('main plugin resolves Phase 2 ELF symbols and never writes or controls the 
   assert.match(commands.state().error, /probe removed/);
   await acquisitionPlugin.deactivate();
 });
+
+test('the preview is a bounded tail with channel selection, wrap and explicit gaps', () => {
+  const preview = new mainTest.RingPreview(['p', 'q', 'r', 's', 't', 'u']);
+  preview.append(Array.from({ length: 520 }, (_, i) => ({
+    sequence: (0xffffff00 + i) >>> 0, timeSeconds: i / 1000, values: [i, i + 1, i + 2, i + 3, 4, 5],
+  })));
+  const one = preview.snapshot();
+  assert.deepEqual(one.labels, ['p', 'q', 'r', 's']);
+  assert.equal(one.times.length, 512);
+  assert.equal(one.times[0], .008);
+  assert.equal(one.values[0], 8);
+  assert.equal(one.values.at(-1), 522);
+  assert.equal(preview.snapshot(-1), null);
+  preview.append([{ sequence: 300, timeSeconds: .556, values: [1, 2, 3, 4, 99, NaN] }]);
+  const two = preview.snapshot(4);
+  assert.deepEqual(two.labels, ['t', 'u']);
+  assert.deepEqual(two.values.slice(-6), [4, 5, null, null, 99, null]);
+});
+
+test('automatic acquisition batches fit 2, 6 and 16-channel firmware and preserve explicit user limits', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-hsa-capacity-'));
+  const file = path.join(root, 'existing.csv');
+  const commands = {};
+  let target;
+  acquisitionPlugin.activate({
+    commands: { register: (name, handler) => { commands[name] = handler; } },
+    core: {
+      on() {},
+      isConnected: () => true,
+      symbolAddresses: () => [target.bufferAddress, target.writeCountAddress, target.channelCountAddress, target.timestampFrequencyAddress],
+      request: async (command, args) => {
+        assert.equal(command, 'readMemory');
+        return { data: (await target.readMemory(Number(args.memoryReference), args.count)).toString('base64') };
+      },
+    },
+    postMessage() {}, log() {},
+  });
+  t.after(async () => { await acquisitionPlugin.deactivate(); fs.rmSync(root, { recursive: true, force: true }); });
+  const config = { file, mode: COMPACT_FLOAT_MODE };
+  for (const [channels, capacity, batch] of [[2, 2048, 1024], [6, 1024, 1024], [16, 256, 256]]) {
+    target = new SimulatedFloatTarget(channels);
+    const started = await commands.start(config);
+    assert.equal(started.capacity, capacity);
+    assert.equal(started.batchSize, batch);
+    await commands.stop();
+  }
+  fs.writeFileSync(file, 'previous');
+  await assert.rejects(commands.start({ ...config, batchSize: 1024 }), /exceeds capacity 256/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'previous');
+  const manual = await commands.start({ ...config, batchSize: 32 });
+  assert.equal(manual.batchSize, 32);
+  await commands.stop();
+});
+
+test('an interrupted high-speed startup and invalid metadata leave an existing CSV intact', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-hsa-start-'));
+  const file = path.join(root, 'existing.csv');
+  fs.writeFileSync(file, 'previous');
+  const commands = {}, listeners = {};
+  let calls = 0, release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  acquisitionPlugin.activate({
+    commands: { register: (name, handler) => { commands[name] = handler; } },
+    core: {
+      on: (event, handler) => { listeners[event] = handler; },
+      isConnected: () => true,
+      symbolAddresses: () => [0x24040000, 0x24048000, 0x24048004, 0x24048008],
+      request: async command => {
+        assert.equal(command, 'readMemory');
+        if (!calls++) await blocked;
+        return { data: Buffer.alloc(4).toString('base64') };
+      },
+    },
+    postMessage() {}, log() {},
+  });
+  t.after(async () => { await acquisitionPlugin.deactivate(); fs.rmSync(root, { recursive: true, force: true }); });
+  const config = { file, mode: COMPACT_FLOAT_MODE };
+  const start = commands.start(config);
+  await assert.rejects(commands.start(config), /already running/);
+  assert.equal(calls, 1);
+  listeners.disconnected({ reason: 'target changed' });
+  release();
+  await assert.rejects(start, /target changed/);
+  assert.equal(calls, 1, 'no further memory access with the old symbol addresses');
+  assert.equal(commands.state().phase, 'disconnected');
+  await assert.rejects(commands.start(config), /channel_count/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'previous');
+});

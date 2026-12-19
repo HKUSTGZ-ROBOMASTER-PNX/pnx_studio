@@ -4,12 +4,15 @@ const ZH = {
   'Start acquisition': '开始采集',
   'Stop acquisition': '停止采集',
   'Protocol mode': '协议模式',
-  'Compact float channels + DWT timestamp': '紧凑 Float + DWT 时间戳',
+  'Compact float channels + DWT timestamp': '浮点通道与 DWT 时间戳',
   'Legacy float-channel mode (incompatible)': '旧版 Float 通道模式（不兼容）',
   'Phase 1 integer test': 'Phase 1 整数流测试',
   'CSV channel names': 'CSV 通道名称',
   'Integer ring capacity (frames)': '整数模式环形缓冲容量（帧）',
   'Batch size (frames)': '批量大小（帧）',
+  'Auto · up to 1024': '自动 · 最多 1024',
+  'Batch size exceeds capacity. Enter up to {n} frames or leave it blank.': '批量超过缓冲区容量。请填入不超过 {n} 的帧数或留空。',
+  'Up to {n} frames per read': '单批最多 {n} 帧',
   'Idle poll interval (ms)': '空闲轮询间隔（ms）',
   'Nominal sample rate (Hz)': '标称采样率（Hz）',
   'Acquisition idle': '待开始',
@@ -27,14 +30,16 @@ const ZH = {
   'Saved payload rate': '有效吞吐量',
   'Reader lost frames': '读取端丢失帧',
   'MCU actual sample rate': 'MCU 实际采样率',
+  'Preview channels': '预览通道',
+  'Last saved samples': '最近保存的波形',
   'MCU sampling quality': 'MCU 采样质量',
   'MCU longest sample interval': 'MCU 最长采样间隔',
   'Sample interval mean': '采样间隔均值',
   'Sample interval min': '最短采样间隔',
   'Sample interval std. dev.': '采样间隔标准差',
   'DWT timestamp anomalies': 'DWT 时间戳异常',
-  'Studio read diagnostics': 'Studio 读取诊断',
-  'Studio batch read chain time (max)': 'Studio 单批读取链路耗时（最大）',
+  'Studio read diagnostics': '主机读取诊断',
+  'Studio batch read chain time (max)': '单批最长耗时',
   'Includes both write_count reads and the ring data read, plus decoding when the overwrite check passes. CSV writing and idle polling are timed separately.':
     '统计两次 write_count 读取和环形缓冲数据读取，通过覆盖检查的批次还计入解码。CSV 写入及空闲轮询单独计时。',
   'Buffer backlog / peak': '当前积压 / 峰值',
@@ -56,6 +61,8 @@ const ZH = {
   'Advanced acquisition settings': '高级采集设置',
   'Looking up ELF symbols…': '正在解析 ELF 符号…',
   'ELF symbols available': 'ELF 采集符号齐全',
+  'Simulated ring · 1 kHz · 37 Hz and 11 Hz': '模拟环形缓冲 · 1 kHz · 37 Hz 和 11 Hz',
+  'Use compact float channels with the simulated target.': '模拟目标请在高级设置中选择“浮点通道与 DWT 时间戳”。',
   'Missing ELF symbols: {names}': '当前 ELF 缺少采集符号：{names}',
   'Frame layout': '帧布局',
   '{channels} channels · {bytes} B/frame · {capacity} frames':
@@ -75,7 +82,7 @@ const ZH = {
 
 const COMPACT_MODE = 'float-channels-dwt-compact';
 const DEFAULT_CONFIG = {
-  mode: COMPACT_MODE, channelNames: '', capacity: 4096, batchSize: 1024, pollPeriodMs: 10,
+  mode: COMPACT_MODE, channelNames: '', capacity: 4096, batchSize: '', pollPeriodMs: 10,
   sampleRate: 1000,
 };
 const PHASE_LABEL = {
@@ -85,7 +92,15 @@ const PHASE_LABEL = {
 };
 
 const STYLES = `
-.hsa-view { display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow: auto; }
+.hsa-view { display: flex; flex-direction: column; gap: 12px; padding: 0 14px 14px; overflow: auto; }
+.hsa-view > * { flex: none; }
+.hsa-view > .view-toolbar { position: sticky; top: 0; margin: 0 -14px; z-index: 2; gap: 12px; }
+.hsa-view > .view-toolbar [role=status] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hsa-view .hsa-preview { display: flex; position: relative; height: clamp(165px, 28vh, 300px); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.hsa-view .hsa-preview select { position: absolute; top: 3px; right: 8px; height: 23px; font: 11px var(--font-mono); }
+.hsa-view .hsa-preview:has(select:not([hidden])) .plot-legend { right: 120px; }
+.hsa-view > .hsa-metrics dd { font-size: 14px; font-weight: 500; color: var(--fg-0); font-variant-numeric: tabular-nums; }
+.hsa-view[data-phase=running] [role=status], .hsa-view[data-phase=running] > .hsa-metrics .hsa-metric:first-child dd { color: var(--accent); }
 .hsa-view .hsa-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .hsa-view .hsa-context .faint { overflow-wrap: anywhere; }
 .hsa-view .hsa-file { font-size: 12px; overflow-wrap: anywhere; user-select: text; }
@@ -125,7 +140,11 @@ export function activate(studio) {
   const editable = [];
   const numberField = (label, key, min) => {
     const input = h('input', { class: 'input mono', type: 'number', value: config[key], min,
-      onchange: event => { config[key] = Number(event.target.value); persist(); } });
+      placeholder: key === 'batchSize' ? t('Auto · up to 1024') : '',
+      onchange: event => {
+        config[key] = key === 'batchSize' && event.target.value === '' ? '' : Number(event.target.value);
+        persist();
+      } });
     editable.push(input);
     return field(label, input);
   };
@@ -143,12 +162,12 @@ export function activate(studio) {
   } },
     ...(config.mode === 'float-channels' ? [modeOption('float-channels', true)] : []),
     modeOption(COMPACT_MODE), modeOption('integer-test'));
-  const channelNamesInput = h('input', { class: 'input mono', placeholder: 'channel_0, channel_1',
+  const channelNamesInput = h('input', { type: 'text', class: 'input mono', placeholder: 'channel_0, channel_1',
     value: config.channelNames, oninput: event => { config.channelNames = event.target.value; persist(); } });
   const channelNamesField = field('CSV channel names', channelNamesInput);
   const capacityField = numberField('Integer ring capacity (frames)', 'capacity', 2);
-  const settingsFields = h('div', { class: 'hsa-fields' }, field('Protocol mode', modeSelect),
-    numberField('Batch size (frames)', 'batchSize', 1),
+  const batchField = numberField('Batch size (frames)', 'batchSize', 1);
+  const settingsFields = h('div', { class: 'hsa-fields' }, field('Protocol mode', modeSelect), batchField,
     numberField('Idle poll interval (ms)', 'pollPeriodMs', 1),
     numberField('Nominal sample rate (Hz)', 'sampleRate', 1), capacityField);
   editable.push(modeSelect, channelNamesInput);
@@ -179,8 +198,13 @@ export function activate(studio) {
   const settings = detail('Advanced acquisition settings', null, settingsFields,
     h('div', { class: 'faint' }, t('Batch size limits each read. The idle interval applies only when there is no backlog.')));
   const sequenceNote = h('div', { class: 'faint' }, t('Compact CSV sequence values come from the Studio read cursor.'));
+  settings.querySelector('.hsa-detail').append(sequenceNote);
 
   const active = () => ['starting', 'running', 'stopping'].includes(state.phase);
+  const batchError = message => /batchSize \d+ exceeds capacity (\d+)/.exec(message)?.[1];
+  const explain = message => batchError(message)
+    ? t('Batch size exceeds capacity. Enter up to {n} frames or leave it blank.', { n: batchError(message) })
+    : t(message);
   startButton.onclick = async () => {
     if (actionPending) return;
     const stopping = active();
@@ -198,12 +222,21 @@ export function activate(studio) {
       if (stopping) {
         state = await studio.main.invoke('stop');
       } else {
+        const request = targetRequest;
         const output = await studio.host.dialog.saveFile({ title: t('Select CSV output'),
           defaultPath: 'high-speed-acquisition.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
-        if (output) state = await studio.main.invoke('start', { ...config, file: output });
+        if (output && request === targetRequest && mounted && studio.session.connected) {
+          const options = { ...config, file: output };
+          if (config.batchSize === '') delete options.batchSize;
+          state = await studio.main.invoke('start', options);
+        }
       }
     } catch (error) {
-      notify(error.message, 'error');
+      if (batchError(error.message)) {
+        settings.open = true;
+        queueMicrotask(() => batchField.querySelector('input').focus());
+      }
+      notify(explain(error.message), 'error');
     } finally {
       actionPending = false;
       render();
@@ -213,22 +246,70 @@ export function activate(studio) {
   const count = value => Number(value || 0).toLocaleString();
   const decimal = (value, digits = 1) => Number(value || 0).toFixed(digits);
   const millis = seconds => `${decimal(seconds * 1000, 3)} ms`;
-  const rate = value => `${decimal(value)} B/s`;
+  const rate = value => value >= 1e6 ? `${decimal(value / 1e6, 2)} MB/s` : value >= 1e3 ? `${decimal(value / 1e3, 2)} kB/s` : `${decimal(value)} B/s`;
   const calls = (n, ms) => `${count(n)} / ${decimal(ms)} ms`;
   const cell = (label, value) => h('div', { class: 'hsa-metric' }, h('dt', { class: 'faint' }, t(label)),
     h('dd', { class: 'mono' }, value));
 
+  const review = h('button', { class: 'btn small', hidden: true, onclick: () => studio.ui.openRecording(state.file) }, icon('waves'), t('Open recording'));
+  const range = h('select', { title: t('Preview channels'), 'aria-label': t('Preview channels'), onchange: () => refreshPreview() });
+  const graph = h('div', { class: 'hsa-preview', hidden: true, 'aria-label': t('Last saved samples') }, range);
+  let shown = false, preview, frameKey, pending = false, again = false;
+  async function refreshPreview() {
+    if (!shown || !studio.ui.createWaveformPreview) return;
+    graph.hidden = !state.samples || !state.channelCount;
+    if (graph.hidden) { frameKey = null; return; }
+    const pages = Math.ceil(state.channelCount / 4);
+    if (range.childElementCount !== pages) {
+      range.hidden = pages === 1;
+      range.replaceChildren(...Array.from({ length: pages }, (_, i) =>
+        h('option', { value: i * 4 }, `${i * 4 + 1} – ${Math.min(state.channelCount, i * 4 + 4)}`)));
+    }
+    const offset = Number(range.value);
+    const key = [state.file, state.initialWriteCount, state.samples, offset].join('|');
+    if (key === frameKey) return;
+    if (pending) { again = true; return; }
+    pending = true;
+    try {
+      const data = await studio.main.invoke('preview', { offset });
+      if (!shown || graph.hidden || Number(range.value) !== offset || !data) return;
+      if (!preview) {
+        preview = studio.ui.createWaveformPreview();
+        graph.prepend(preview.el);
+      }
+      preview.update(data);
+      frameKey = key;
+    } catch (error) {
+      graph.hidden = true;
+      if (shown) notify(error.message, 'warn');
+    } finally {
+      pending = false;
+      if (again) { again = false; void refreshPreview(); }
+    }
+  }
+  // Capturing continues when the tab is hidden or closed. Keep one direct
+  // route back to the live status and stop control, only while needed.
+  const open = () => studio.views.open('view');
+  const indicator = studio.ui.addToolbarButton({ title: t('Acquisition running'), icon: 'chip', run: open });
+  indicator.classList.add('hsa-active');
+  indicator.style.color = 'var(--err)';
+  indicator.hidden = true;
   const render = () => {
-    if (!mounted) return;
+    indicator.hidden = shown || !active();
+    if (!mounted || !shown) return;
+    body.dataset.phase = state.phase;
+    void refreshPreview();
     const capturing = active();
-    startButton.disabled = actionPending || state.phase === 'starting' || state.phase === 'stopping';
+    review.hidden = !studio.ui.openRecording || capturing || !state.file || !state.samples;
     startButton.className = capturing ? 'btn' : 'btn primary';
     startButton.replaceChildren(icon(capturing ? 'stop' : 'play'), t(capturing ? 'Stop acquisition' : 'Start acquisition'));
     for (const input of editable) input.disabled = capturing || actionPending;
-    phase.textContent = `${t(PHASE_LABEL[state.phase] || PHASE_LABEL.idle)}${state.error ? ` — ${state.error}` : ''}`;
+    phase.textContent = `${t(PHASE_LABEL[state.phase] || PHASE_LABEL.idle)}${state.error ? ` — ${explain(state.error)}` : ''}`;
     phase.style.color = state.error ? 'var(--err)' : '';
+    phase.title = state.error ? explain(state.error) : '';
     file.hidden = !state.file;
-    file.textContent = state.file ? `${t('CSV output')} · ${state.file}` : '';
+    file.title = state.file || '';
+    file.textContent = state.file ? `${t('CSV output')} · ${state.file.split(/[\\/]/).pop()}` : '';
 
     const compact = config.mode === COMPACT_MODE;
     const integer = config.mode === 'integer-test';
@@ -236,28 +317,34 @@ export function activate(studio) {
     const layoutText = layoutKnown ? t(compact ? '{channels} channels · {bytes} B/frame · {capacity} frames' : '{bytes} B/frame · {capacity} frames',
       { channels: state.channelCount, bytes: state.frameSize, capacity: count(state.capacity) }) : '';
     modeSummary.textContent = [t(modeLabel(config.mode) || 'Protocol mode'), layoutText].filter(Boolean).join(' · ');
-    channelNamesField.hidden = !compact;
+    channelNamesField.hidden = !compact || capturing;
     capacityField.hidden = !integer;
     sequenceNote.hidden = !compact;
 
     const missing = target?.symbols.filter(symbol => symbol.address == null) || [];
+    const unsupported = (target?.simulated && !compact) || (!integer && !compact);
+    startButton.disabled = actionPending || state.phase === 'starting' || state.phase === 'stopping' ||
+      (!capturing && (!studio.session.connected || !target?.connected || missing.length > 0 || unsupported));
+    channelNamesInput.placeholder = target?.simulated ? 'signal.sine_37hz, signal.cosine_11hz' : 'channel_0, channel_1';
     targetStatus.textContent = targetError || (!studio.session.connected ? t('Connect a target before acquisition.')
+      : unsupported ? t(target?.simulated ? 'Use compact float channels with the simulated target.' : 'Select a supported protocol mode before acquisition.')
       : !target ? t('Looking up ELF symbols…') : missing.length
         ? t('Missing ELF symbols: {names}', { names: missing.map(symbol => symbol.name).join(', ') })
-        : t('ELF symbols available'));
-    targetStatus.style.color = targetError || (studio.session.connected && missing.length) ? 'var(--err)' : '';
+        : t(target.simulated ? 'Simulated ring · 1 kHz · 37 Hz and 11 Hz' : 'ELF symbols available'));
+    targetStatus.style.color = targetError || (studio.session.connected && (missing.length || unsupported)) ? 'var(--err)' : '';
     symbols.replaceChildren(...(target?.symbols || []).map(symbol => h('tr', null,
       h('td', { class: 'mono' }, symbol.name),
       h('td', { class: symbol.address == null ? 'faint' : 'mono' }, symbol.address == null
         ? (target.connected ? t('Not found') : '—') : `0x${symbol.address.toString(16).toUpperCase()}`))));
-    layout.textContent = layoutText ? `${t('Frame layout')} · ${layoutText}` : '';
+    layout.textContent = layoutText
+      ? [t('Frame layout'), layoutText, t('Up to {n} frames per read', { n: count(state.batchSize) })].join(' · ') : '';
     dwtClock.textContent = layoutKnown && state.timestampFrequency
       ? `${t('DWT clock')} · ${count(state.timestampFrequency)} Hz` : '';
 
     const capturedCompact = (state.mode || config.mode) === COMPACT_MODE;
     const capturedInteger = (state.mode || config.mode) === 'integer-test';
     const hasPeriods = state.samplePeriodMeanSeconds > 0;
-    const mcuRate = hasPeriods ? `${decimal(state.actualSampleRateHz, 3)} Hz (${decimal(state.sampleRateErrorPercent, 3)}%)` : '—';
+    const mcuRate = hasPeriods ? `${Number(decimal(state.actualSampleRateHz, 3))} Hz (${Number(decimal(state.sampleRateErrorPercent, 3))}%)` : '—';
     const studioPeak = state.maxReadLatencyMs > 0 ? `${decimal(state.maxReadLatencyMs, 3)} ms` : '—';
     overview.replaceChildren(cell('Saved samples', count(state.samples)),
       ...(capturedCompact ? [cell('MCU actual sample rate', mcuRate)] : []),
@@ -307,12 +394,17 @@ export function activate(studio) {
   const integerMetrics = h('dl', { class: 'hsa-metrics' });
   const integerChecks = detail('Integer-stream checks', null, integerMetrics);
   const body = h('div', { class: 'hsa-view' }, h('style', null, STYLES),
-    h('div', { class: 'view-toolbar' }, startButton, phase),
+    h('div', { class: 'view-toolbar' }, startButton, review, phase),
     h('div', { class: 'hsa-context' }, modeSummary, targetStatus),
-    channelNamesField, file, overview, mcuDetails, studioDetails, integerChecks,
-    targetDetails, settings, sequenceNote);
+    channelNamesField, file, overview, graph, mcuDetails, studioDetails, integerChecks,
+    targetDetails, settings);
 
-  studio.main.onMessage(message => { if (message.type === 'state') { state = message.state; render(); } });
+  studio.main.onMessage(message => {
+    if (message.type !== 'state') return;
+    if (!shown && active() && message.state.phase === 'error') notify(explain(message.state.error), 'error');
+    state = message.state;
+    render();
+  });
   studio.session.on('catalog', refreshTarget);
   studio.session.on('status', () => { if (connected !== studio.session.connected) void refreshTarget(); });
   studio.main.invoke('state').then(value => { state = value; render(); }).catch(() => {});
@@ -320,8 +412,19 @@ export function activate(studio) {
     mounted = true;
     container.append(body);
     void refreshTarget();
-    return { dispose: () => { mounted = false; targetRequest++; } };
+    return {
+      onShow() { shown = true; render(); },
+      onHide() { shown = false; render(); },
+      dispose() {
+        shown = mounted = false;
+        render();
+        targetRequest++;
+        preview?.dispose();
+        preview?.el.remove();
+        preview = frameKey = null;
+      },
+    };
   } });
-  studio.commands.register('open', t('Open High-speed Acquisition'), () => studio.views.open('view'));
-  studio.ui.addToolbarButton({ title: t('High-speed Acquisition'), icon: 'chip', run: () => studio.views.open('view') });
+  studio.commands.register('open', t('Open High-speed Acquisition'), open);
+  studio.ui.addToolbarButton({ inMenu: true, title: t('High-speed Acquisition'), icon: 'chip', run: open });
 }
