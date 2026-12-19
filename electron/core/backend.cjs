@@ -9,6 +9,7 @@ const platform = require('./platform.cjs');
 const core = require('./adapter.cjs');
 const { PluginHost } = require('./plugins.cjs');
 const workspace = require('./workspace.cjs');
+const { createBuilder, codeUri } = require('./build.cjs');
 const { createUpdater } = require('./update.cjs');
 
 /**
@@ -28,6 +29,7 @@ const { createUpdater } = require('./update.cjs');
  * @param {boolean} [host.startMock]
  */
 function createBackend(host) {
+  const builder = createBuilder(host.send);
   const updater = createUpdater({
     version: host.version, userData: host.userData,
     onProgress: progress => host.send('update:progress', progress),
@@ -203,9 +205,18 @@ function createBackend(host) {
     'fs:isFile': file => workspace.isFile(file),
     'fs:roots': () => workspace.roots(),
     'workspace:findElfs': root => workspace.findElfs(root),
+    'workspace:projectFiles': root => workspace.projectFiles(root),
     'workspace:findSvds': root => workspace.findFiles(root, /\.svd$/i),
     'workspace:readConfig': root => workspace.readConfig(root),
     'workspace:writeConfig': (root, config) => workspace.writeConfig(root, config),
+    'build:discover': builder.discover,
+    'build:run': builder.run,
+    'build:cancel': builder.cancel,
+    'shell:openCode': (file, line, column) => {
+      const url = codeUri(file, line, column);
+      // The browser handles its own protocol link, never a platform shell.
+      return host.dialogs ? host.openExternal(url) : url;
+    },
     'shell:openExternal': url => { if (/^https:\/\//.test(url)) return host.openExternal(url); throw new Error('Only https links can be opened'); },
     'shell:showItem': file => host.showItem(file),
     'probes:list': () => core.listProbes(adapterPath()),
@@ -233,6 +244,7 @@ function createBackend(host) {
       return host.openPath(pluginFolder);
     },
     'app:reload': async () => {
+      builder.cancel();
       await stopSession().catch(() => {});
       await plugins.deactivateAll();
       loadPlugins();
@@ -256,7 +268,7 @@ function createBackend(host) {
     loadPlugins,
     settings: () => settings,
     saveSettings: patch => { settings = { ...settings, ...patch }; saveSettings(); },
-    shutdown: () => Promise.allSettled([updater.cancel(), stopSession(), plugins.deactivateAll()]),
+    shutdown: () => Promise.allSettled([updater.cancel(), builder.cancel(), stopSession(), plugins.deactivateAll()]),
   };
 }
 

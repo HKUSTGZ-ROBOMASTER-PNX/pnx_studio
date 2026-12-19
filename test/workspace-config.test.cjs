@@ -25,10 +25,11 @@ test('project ELF path survives moving the folder; external paths remain absolut
   const original = path.join(parent, 'original');
   const moved = path.join(parent, 'moved');
   fs.mkdirSync(original);
-  workspace.writeConfig(original, { connection: { elf: path.join(original, 'build', 'app.elf') } });
+  workspace.writeConfig(original, { connection: { elf: path.join(original, 'build', 'app.elf') }, svd: path.join(original, 'config', 'chip.svd') });
   assert.equal(JSON.parse(fs.readFileSync(path.join(original, '.embedded-studio.json'))).connection.elf, 'build/app.elf');
   fs.renameSync(original, moved);
   assert.equal(workspace.readConfig(moved).connection.elf, path.join(moved, 'build', 'app.elf'));
+  assert.equal(workspace.readConfig(moved).svd, path.join(moved, 'config', 'chip.svd'));
   const external = path.join(parent, 'other.elf');
   workspace.writeConfig(moved, { connection: { elf: external } });
   assert.equal(workspace.readConfig(moved).connection.elf, external);

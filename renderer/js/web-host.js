@@ -85,8 +85,21 @@
       isFile: file => call('fs:isFile', file),
       roots: () => call('fs:roots'),
     },
-    workspace: { findElfs: root => call('workspace:findElfs', root), findSvds: root => call('workspace:findSvds', root), readConfig: root => call('workspace:readConfig', root), writeConfig: (root, config) => call('workspace:writeConfig', root, config) },
-    shell: { openExternal: url => window.open(url, '_blank', 'noopener'), showItem: file => call('shell:showItem', file) },
+    workspace: { projectFiles: root => call('workspace:projectFiles', root), findElfs: root => call('workspace:findElfs', root), findSvds: root => call('workspace:findSvds', root), readConfig: root => call('workspace:readConfig', root), writeConfig: (root, config) => call('workspace:writeConfig', root, config) },
+    build: {
+      discover: root => call('build:discover', root),
+      run: (root, signature, configureOnly) => call('build:run', root, signature, configureOnly),
+      cancel: () => call('build:cancel'),
+      onOutput: handler => subscribe('build:output', handler),
+    },
+    shell: {
+      openExternal: url => window.open(url, '_blank', 'noopener'),
+      showItem: file => call('shell:showItem', file),
+      openCode: async (file, line, column) => {
+        const uri = await call('shell:openCode', file, line, column);
+        if (uri.startsWith('vscode://file/')) location.assign(uri);
+      },
+    },
     probes: { list: () => call('probes:list'), targets: () => call('targets:list') },
     svd: { load: file => call('svd:load', file) },
     elf: { inspect: file => call('elf:inspect', file) },

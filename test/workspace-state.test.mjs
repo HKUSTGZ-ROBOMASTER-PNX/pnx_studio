@@ -48,3 +48,35 @@ test('workspace migrates settings, serializes writes and isolates projects', asy
   assert.equal(reported.folder, 'A');
   assert.equal(reported.error.message, 'read only');
 });
+
+test('the latest workspace wins, failed picks never build the previous project', async () => {
+  const events = [];
+  let release, begin;
+  const read = new Promise(resolve => { begin = resolve; });
+  const slow = new Promise(resolve => { release = resolve; });
+  globalThis.window = { host: {
+    dialog: { openFolder: async () => 'invalid' },
+    settings: { set: async patch => { events.push('saved ' + patch.lastWorkspace); return patch; } },
+    fs: { listDir: async () => [] },
+    workspace: {
+      readConfig: async folder => {
+        if (folder === 'slow') { begin(); return slow; }
+        if (folder === 'invalid') throw new Error('malformed');
+        return { id: folder };
+      },
+    },
+  } };
+  const { workspace } = await import('../renderer/js/workspace.js?switching');
+  workspace.on('opened', ({ folder }) => events.push('opened ' + folder));
+  workspace.on('config:error', ({ folder }) => events.push('error ' + folder));
+  const opening = workspace.open('slow');
+  await read;
+  assert.equal(await workspace.open('new'), true);
+  release({ id: 'slow' });
+  assert.equal(await opening, false);
+  assert.equal(await workspace.choose(), null);
+  assert.equal(workspace.root, 'new');
+  assert.equal(workspace.settings.id, 'new');
+  assert.deepEqual(events, ['opened new', 'saved new', 'error invalid']);
+  assert.deepEqual(workspace.recent, ['new']);
+});

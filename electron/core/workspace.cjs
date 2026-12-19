@@ -17,6 +17,7 @@ function readConfig(root) {
   if (typeof config.connection?.elf === 'string' && config.connection.elf && !path.isAbsolute(config.connection.elf)) {
     config.connection.elf = path.resolve(root, config.connection.elf);
   }
+  if (typeof config.svd === 'string' && config.svd && !path.isAbsolute(config.svd)) config.svd = path.resolve(root, config.svd);
   return config;
 }
 
@@ -24,14 +25,15 @@ function writeConfig(root, config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid workspace configuration');
   const file = path.join(root, CONFIG_FILE);
   const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  let saved = config;
-  const elf = config.connection?.elf;
-  if (typeof elf === 'string' && path.isAbsolute(elf)) {
-    const relative = path.relative(root, elf);
-    if (relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
-      saved = { ...config, connection: { ...config.connection, elf: relative.split(path.sep).join('/') } };
-    }
-  }
+  const saved = { ...config };
+  const portable = file => {
+    if (typeof file !== 'string' || !path.isAbsolute(file)) return file;
+    const relative = path.relative(root, file);
+    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+      ? relative.split(path.sep).join('/') : file;
+  };
+  if (config.connection?.elf) saved.connection = { ...config.connection, elf: portable(config.connection.elf) };
+  if (config.svd) saved.svd = portable(config.svd);
   try {
     fs.writeFileSync(temporary, `${JSON.stringify(saved, null, 2)}\n`);
     fs.renameSync(temporary, file);
@@ -88,40 +90,61 @@ function roots() {
   return list;
 }
 
-/** Breadth-first search for build artifacts, newest first. */
-function findFiles(root, pattern, { maxDepth = 6, limit = 200 } = {}) {
-  if (!root || !fs.existsSync(root)) return [];
-  const found = [];
-  let frontier = [[root, 0]];
-  while (frontier.length && found.length < limit) {
-    const next = [];
-    for (const [dir, depth] of frontier) {
-      let entries = [];
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+// A large workspace (especially across a WSL mount) must not block the
+// adapter socket or the CSV writer. Bound in-flight directory reads and
+// avoid a stat per source file when only paths are needed.
+async function findFiles(root, pattern, { maxDepth = 6, limit = 200, index = false } = {}) {
+  if (!root) return [];
+  const files = [];
+  const queue = [[root, 0]];
+  for (let cursor = 0; cursor < queue.length && files.length < limit;) {
+    const batch = queue.slice(cursor, cursor + 8);
+    cursor += batch.length;
+    const directories = await Promise.all(batch.map(([dir]) =>
+      fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])));
+    for (const [i, entries] of directories.entries()) {
+      const [dir, depth] = batch[i];
       for (const entry of entries) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) { if (depth < maxDepth && !SKIP_DIRS.has(entry.name)) next.push([full, depth + 1]); }
-        else if (pattern.test(entry.name)) {
-          try { found.push({ path: full, mtimeMs: fs.statSync(full).mtimeMs }); } catch { /* raced deletion */ }
+        if (entry.isDirectory()) {
+          if (depth >= maxDepth || (SKIP_DIRS.has(entry.name) && !(index && entry.name === '.vscode'))) continue;
+          if (index && (entry.name === 'CMakeFiles' || entry.name === 'target' || queue.length >= 8192)) continue;
+          queue.push([path.join(dir, entry.name), depth + 1]);
+        } else if ((entry.isFile() || entry.isSymbolicLink()) && pattern.test(entry.name) && files.length < limit) {
+          files.push(path.join(dir, entry.name));
         }
       }
     }
-    frontier = next;
   }
-  return found.sort((a, b) => b.mtimeMs - a.mtimeMs).map(item => item.path);
-}
-
-// .out is also used by other tools; only report files with an ELF signature.
-function findElfs(root) {
-  return findFiles(root, /\.(elf|axf|out)$/i).filter(file => {
-    let fd;
+  if (index) return files;
+  const found = await Promise.all(files.map(async file => {
     try {
-      fd = fs.openSync(file, 'r');
-      const header = Buffer.alloc(4);
-      return fs.readSync(fd, header, 0, 4, 0) === 4 && header.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
-    } catch { return false; }
-    finally { if (fd !== undefined) fs.closeSync(fd); }
-  });
+      const stat = await fs.promises.stat(file);
+      if (stat.isFile()) return { path: file, mtimeMs: stat.mtimeMs };
+    } catch { /* raced deletion */ }
+  }));
+  return found.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs).map(item => item.path);
 }
 
-module.exports = { readText, writeText, writeBinary, listDir, findFiles, findElfs, roots, isFile, readConfig, writeConfig };
+const QUICK_FILES = /\.(?:c|h|cc|cpp|cxx|hpp|hh|inl|inc|s|asm|ld|cmake|txt|md|json|py|rs|ini|cfg|yaml|yml|toml|svd|map|lst|csv|tsv|elf|axf|out)$|^(?:Makefile|GNUmakefile|build\.ninja)$/i;
+function projectFiles(root) {
+  return findFiles(root, QUICK_FILES, { index: true, maxDepth: 16, limit: 30000 });
+}
+
+// .out is also used by other tools. Only report files with an ELF signature.
+async function findElfs(root) {
+  const files = await findFiles(root, /\.(elf|axf|out)$/i);
+  const found = [];
+  for (const file of files) {
+    let handle;
+    try {
+      handle = await fs.promises.open(file, 'r');
+      const header = Buffer.alloc(4);
+      const { bytesRead } = await handle.read(header, 0, 4, 0);
+      if (bytesRead === 4 && header.readUInt32BE() === 0x7f454c46) found.push(file);
+    } catch { /* inaccessible or removed while scanning */ }
+    finally { await handle?.close(); }
+  }
+  return found;
+}
+
+module.exports = { readText, writeText, writeBinary, listDir, findFiles, findElfs, projectFiles, roots, isFile, readConfig, writeConfig };

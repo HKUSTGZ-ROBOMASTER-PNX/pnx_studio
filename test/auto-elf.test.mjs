@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElfResolver } from '../renderer/js/auto-elf.js';
+import { createElfResolver, withFirmware, resolveProfile } from '../renderer/js/auto-elf.js';
+
+test('new symbols, projects and auto-discovery cannot inherit quick-flash from a previous target', async () => {
+  const previous = { elf: '/old.elf', chip: 'chip', flash: true, mock: false, mode: 'attach', protocol: 'swd', probe: 'auto' };
+  const f = fixture({ configured: previous.elf, files: ['/project/new.elf'] });
+  f.workspace.settings.connection = previous;
+  await f.resolve('/project');
+  assert.equal(f.workspace.settings.connection.flash, false);
+  assert.equal(withFirmware(previous, '/other.elf').flash, false);
+  assert.equal(withFirmware(previous, previous.elf).flash, true);
+  assert.equal(resolveProfile(previous, {}, true).elf, '');
+  assert.equal(resolveProfile(previous, previous, true).flash, true);
+  assert.equal(resolveProfile({ ...previous, mock: true }, previous, true).flash, false);
+  for (const patch of [{ chip: 'chip2' }, { mode: 'monitor' }, { probe: 'other' }, { elf: '/new.elf' }, { flash: false }]) {
+    assert.equal(resolveProfile(previous, { ...previous, ...patch }, true).flash, false);
+  }
+});
 
 function fixture({ configured = '', existing = [], files = [] } = {}) {
   const workspace = { root: '/project', settings: { connection: { elf: configured, chip: 'chip' } }, saveSettings(patch) { Object.assign(this.settings, patch); } };
