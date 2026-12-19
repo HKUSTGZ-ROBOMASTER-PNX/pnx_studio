@@ -1,7 +1,7 @@
 {
   "name": "embedded-studio",
   "productName": "Embedded Studio",
-  "version": "0.1.0",
+  "version": "3.0.0",
   "description": "Cross-platform embedded debug studio: registers, live plots and stepping over DAPLink / ST-Link with a Rust probe core.",
   "private": true,
   "main": "electron/main.cjs",
