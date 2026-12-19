@@ -43,7 +43,7 @@ contextBridge.exposeInMainWorld('host', {
     describe: () => call('session:describe'),
     request: (command, args, timeoutMs) => call('session:request', command, args, timeoutMs),
     debug: command => call('session:debug', command),
-    subscribe: (ids, rate) => call('session:subscribe', ids, rate),
+    subscribe: (ids, rate, backgroundIds, backgroundRate) => call('session:subscribe', ids, rate, backgroundIds, backgroundRate),
     onDap: handler => subscribe('session:dap', handler),
     onSamples: handler => subscribe('session:samples', handler),
     onLog: handler => subscribe('session:log', handler),

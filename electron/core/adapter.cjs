@@ -7,6 +7,7 @@
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const net = require('node:net');
+const LITTLE_ENDIAN = require('node:os').endianness() === 'LE';
 
 const MAX_FRAME = 32 * 1024 * 1024;
 const DEBUG_COMMANDS = new Set(['pause', 'continue', 'next', 'stepIn', 'stepOut', 'restart']);
@@ -18,10 +19,11 @@ function runCli(adapterPath, args, timeoutMs = 15000) {
     let out = '', err = '', settled = false;
     const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolve(value); };
     const timer = setTimeout(() => { child.kill(); finish(new Error(`${args[0]} timed out`)); }, timeoutMs);
-    child.stdout.on('data', chunk => { out += chunk; if (out.length > 64 * 1024 * 1024) { child.kill(); finish(new Error('output too large')); } });
-    child.stderr.on('data', chunk => { err = (err + chunk).slice(-8192); });
+    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk; if (out.length > 64 * 1024 * 1024) { child.kill(); finish(new Error('output too large')); } });
+    child.stderr.setEncoding('utf8').on('data', chunk => { err = (err + chunk).slice(-8192); });
     child.on('error', finish);
-    child.on('exit', code => {
+    // A large DWARF catalog can still have unread data in stdout on exit.
+    child.on('close', code => {
       if (code !== 0) { finish(new Error(err.trim() || `${args[0]} failed (${code})`)); return; }
       try { finish(null, JSON.parse(out)); } catch (error) { finish(error); }
     });
@@ -75,14 +77,69 @@ function decodeBatch(payload) {
   if (sampleCount > 100000 || channelCount > 256 || sampleCount * channelCount > 1000000) throw new Error('Batch too large');
   const channelIds = Array.from({ length: channelCount }, string);
   const values = new Float64Array(sampleCount * channelCount);
-  for (let i = 0; i < values.length; i++) values[i] = payload.readDoubleLE(take(8));
+  // The variable-length UTF-8 header is not necessarily 8-byte aligned.
+  const start = take(values.byteLength);
+  if (LITTLE_ENDIAN) payload.copy(Buffer.from(values.buffer), 0, start, offset);
+  else for (let i = 0; i < values.length; i++) values[i] = payload.readDoubleLE(start + i * 8);
   if (offset !== payload.length) throw new Error('Trailing sample bytes');
   return { sessionId, programGeneration, streamEpoch, batchSequence, sampleCount, startTimestampNs, samplePeriodNs, droppedFrames, channelIds, values };
 }
 
-/**
- * Events: 'dap' ({event, body}), 'samples' (batch), 'log' ({level, text}), 'closed' (Error).
- */
+// A DWARF catalog can span hundreds of pipe reads. Parse its header once,
+// then copy each fragment at most once. Complete frames use a slice directly.
+class FrameReader {
+  constructor(binary) {
+    this.binary = binary;
+    this.header = Buffer.allocUnsafe(binary ? 4 : 8192);
+    this.used = this.length = this.received = 0;
+    this.body = null;
+  }
+
+  push(data, consume) {
+    let pos = 0;
+    while (pos < data.length) {
+      if (!this.length) {
+        if (this.binary) {
+          const count = Math.min(4 - this.used, data.length - pos);
+          data.copy(this.header, this.used, pos, pos + count);
+          pos += count;
+          this.used += count;
+          if (this.used < 4) return;
+          this.length = this.header.readUInt32LE(0);
+        } else {
+          while (pos < data.length) {
+            if (this.used >= this.header.length) throw new Error('Invalid DAP header');
+            this.header[this.used++] = data[pos++];
+            if (this.used >= 4 && this.header.readUInt32BE(this.used - 4) === 0x0d0a0d0a) break;
+          }
+          if (this.used < 4 || this.header.readUInt32BE(this.used - 4) !== 0x0d0a0d0a) return;
+          this.length = Number(/Content-Length:\s*(\d+)/i.exec(this.header.toString('latin1', 0, this.used))?.[1]);
+        }
+        this.used = 0;
+        if (!Number.isSafeInteger(this.length) || this.length < 1 || this.length > MAX_FRAME) {
+          throw new Error(this.binary ? 'Invalid sample frame length' : 'Invalid DAP frame length');
+        }
+      }
+      const count = Math.min(this.length - this.received, data.length - pos);
+      let frame;
+      if (count === this.length) {
+        frame = data.subarray(pos, pos + count);
+      } else {
+        this.body ??= Buffer.allocUnsafe(this.length);
+        data.copy(this.body, this.received, pos, pos + count);
+        this.received += count;
+        if (this.received < this.length) return;
+        frame = this.body;
+        this.body = null;
+      }
+      pos += count;
+      this.received = this.length = 0;
+      consume(frame);
+    }
+  }
+}
+
+/** Events: 'dap', 'samples', 'log', 'closed'. */
 class AdapterSession extends EventEmitter {
   constructor(adapterPath) {
     super();
@@ -91,8 +148,8 @@ class AdapterSession extends EventEmitter {
     this.waiters = [];
     this.backlog = [];
     this.seq = 1;
-    this.input = Buffer.alloc(0);
-    this.sampleInput = Buffer.alloc(0);
+    this.input = new FrameReader(false);
+    this.sampleInput = new FrameReader(true);
     this.closed = false;
     this.catalog = [];
     this.capabilities = {};
@@ -118,15 +175,15 @@ class AdapterSession extends EventEmitter {
     await this.request(command, {
       chip: options.mock ? 'Cortex-M Mock' : options.chip,
       programBinary: options.elf || undefined,
-      stopOnEntry: mode === 'launch' ? options.stopOnEntry !== false : !!options.haltOnConnect,
+      stopOnEntry: mode === 'launch' ? options.stopOnEntry !== false : mode !== 'monitor' && !!options.haltOnConnect,
       runToEntryPoint: options.entryPoint || 'main',
       plotOnly: mode === 'monitor',
-      probe: { selector: options.probe && options.probe !== 'auto' ? options.probe : undefined, protocol: options.protocol || 'swd', speedKHz: options.speedKHz || 4000, connectUnderReset: !!options.connectUnderReset },
+      probe: { selector: options.probe && options.probe !== 'auto' ? options.probe : undefined, protocol: options.protocol || 'swd', speedKHz: options.speedKHz || 4000, connectUnderReset: mode !== 'monitor' && !!options.connectUnderReset },
       flashing: { enabled: mode !== 'monitor' && !!options.flash, verify: true, resetAfter: true },
     }, 120000);
     const ready = await this.event('studio.dataChannelReady');
-    const catalog = await this.request('studio/getCatalog');
-    this.catalog = catalog.variables || [];
+    // The built-in adapter already sends the complete catalog before dataChannelReady.
+    if (!this.receivedCatalog) this.catalog = (await this.request('studio/getCatalog')).variables || [];
     await this.openSamples(ready.body);
     await this.request('configurationDone', {}, 30000);
     return { catalog: this.catalog, state: await this.request('studio/getState') };
@@ -158,20 +215,13 @@ class AdapterSession extends EventEmitter {
   }
 
   acceptDap(data) {
-    this.input = Buffer.concat([this.input, data]);
-    for (;;) {
-      const end = this.input.indexOf('\r\n\r\n');
-      if (end < 0) return;
-      const length = Number(/Content-Length:\s*(\d+)/i.exec(this.input.toString('latin1', 0, end))?.[1]);
-      if (!Number.isSafeInteger(length) || length < 0 || length > MAX_FRAME) { this.fail(new Error('Invalid DAP frame length')); return; }
-      if (this.input.length < end + 4 + length) return;
-      let message;
-      try { message = JSON.parse(this.input.toString('utf8', end + 4, end + 4 + length)); }
-      catch (error) { this.fail(error); return; }
-      this.input = this.input.subarray(end + 4 + length);
-      if (message.type === 'response') this.acceptResponse(message);
-      else if (message.type === 'event') this.acceptEvent(message);
-    }
+    try {
+      this.input.push(data, frame => {
+        const message = JSON.parse(frame.toString('utf8'));
+        if (message.type === 'response') this.acceptResponse(message);
+        else if (message.type === 'event') this.acceptEvent(message);
+      });
+    } catch (error) { this.fail(error); }
   }
 
   acceptResponse(message) {
@@ -189,11 +239,15 @@ class AdapterSession extends EventEmitter {
       const [waiter] = this.waiters.splice(index, 1);
       clearTimeout(waiter.timer);
       waiter.resolve(message);
-    } else if (message.event.startsWith('studio.')) {
+    } else if (message.event === 'studio.dataChannelReady') {
       this.backlog.push(message);
       if (this.backlog.length > 32) this.backlog.shift();
     }
-    if (message.event === 'studio.catalog') this.catalog = message.body?.variables || this.catalog;
+    if (message.event === 'studio.catalog' && Array.isArray(message.body?.variables)) {
+      if (message.body.reason === 'flash') this.sampledIds = [];
+      this.receivedCatalog = true;
+      this.catalog = message.body.variables;
+    }
     if (message.event === 'output' && message.body?.output) this.log(message.body.category === 'stderr' ? 'error' : 'info', message.body.output.trim());
     this.emit('dap', { event: message.event, body: message.body || {} });
   }
@@ -208,15 +262,11 @@ class AdapterSession extends EventEmitter {
   }
 
   acceptSamples(data) {
-    this.sampleInput = this.sampleInput.length ? Buffer.concat([this.sampleInput, data]) : data;
-    while (this.sampleInput.length >= 4) {
-      const length = this.sampleInput.readUInt32LE(0);
-      if (!length || length > MAX_FRAME) { this.fail(new Error('Invalid sample frame length')); return; }
-      if (this.sampleInput.length < length + 4) return;
-      const payload = this.sampleInput.subarray(4, length + 4);
-      this.sampleInput = this.sampleInput.subarray(length + 4);
-      try { this.emit('samples', decodeBatch(payload)); } catch (error) { this.log('warn', `Sample decoding: ${error.message}`); }
-    }
+    try {
+      this.sampleInput.push(data, frame => {
+        try { this.emit('samples', decodeBatch(frame)); } catch (error) { this.log('warn', 'Sample decoding: ' + error.message); }
+      });
+    } catch (error) { this.fail(error); }
   }
 
   debug(command) {
@@ -224,10 +274,24 @@ class AdapterSession extends EventEmitter {
     return this.request(command, { threadId: 1 }, 30000);
   }
 
-  subscribe(ids, rate) {
-    const unique = [...new Set(ids)];
-    if (unique.length > 256) return Promise.reject(new Error('At most 256 channels can be sampled at once'));
-    return this.request('studio/setSubscriptions', { ids: unique, requestedSamplesPerSecond: Math.max(1, Math.min(100000, Math.floor(rate) || 1000)) });
+  async subscribe(ids, rate, backgroundIds = [], backgroundRate = 1) {
+    const fast = new Set(ids);
+    const slow = [...new Set(backgroundIds)].filter(id => !fast.has(id));
+    if (fast.size + slow.length > 256) throw new Error('At most 256 channels can be sampled at once');
+    const args = { ids: [...fast], requestedSamplesPerSecond: Math.max(1, Math.min(100000, Math.floor(rate) || 1000)) };
+    if (slow.length) {
+      args.backgroundIds = slow;
+      args.backgroundSamplesPerSecond = Math.max(1, Math.min(1000, Math.floor(backgroundRate) || 1));
+    }
+    // The first packet may arrive before the control response. Publish the
+    // entire plan now so automatic recording gets both rate groups.
+    const previous = this.sampledIds;
+    const next = this.sampledIds = [...fast, ...slow];
+    try { return await this.request('studio/setSubscriptions', args); }
+    catch (error) {
+      if (this.sampledIds === next) this.sampledIds = previous;
+      throw error;
+    }
   }
 
   async stop() {

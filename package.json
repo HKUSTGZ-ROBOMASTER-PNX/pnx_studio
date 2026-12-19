@@ -10,6 +10,7 @@
     "start": "electron .",
     "start:mock": "electron . --mock",
     "build:native": "node scripts/build-native.mjs",
+    "bench:sampling": "node --expose-gc scripts/bench-sampling.cjs",
     "test": "node --test test/*.test.cjs test/*.test.mjs",
     "dist": "npm run build:native && electron-builder --publish never",
     "install:windows": "node scripts/install-windows.mjs",

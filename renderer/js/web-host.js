@@ -31,10 +31,20 @@
     listeners.get(channel).add(handler);
     return () => listeners.get(channel)?.delete(handler);
   }
-  const events = new EventSource(`/api/events?token=${encodeURIComponent(token || '')}`);
+  const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  const events = new EventSource(`/api/events?token=${encodeURIComponent(token || '')}${littleEndian ? '&samples=f64le' : ''}`);
   events.onmessage = event => {
     const { channel, payload } = JSON.parse(event.data);
     if (channel === 'app:reload') { location.reload(); return; }
+    if (channel === 'session:samples') {
+      for (const batch of payload) {
+        if (typeof batch.values === 'string') {
+          const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(batch.values)
+            : Uint8Array.from(atob(batch.values), char => char.charCodeAt(0));
+          batch.values = new Float64Array(bytes.buffer, bytes.byteOffset, bytes.length / 8);
+        } else if (Array.isArray(batch.values)) batch.values = Float64Array.from(batch.values, value => value ?? NaN);
+      }
+    }
     for (const handler of listeners.get(channel) || []) {
       try { handler(payload); } catch (error) { console.error(error); }
     }
@@ -80,9 +90,10 @@
       describe: () => call('session:describe'),
       request: (command, args, timeoutMs) => call('session:request', command, args, timeoutMs),
       debug: command => call('session:debug', command),
-      subscribe: (ids, rate) => call('session:subscribe', ids, rate),
+      subscribe: (ids, rate, backgroundIds, backgroundRate) => call('session:subscribe', ids, rate, backgroundIds, backgroundRate),
       onDap: handler => subscribe('session:dap', handler),
       onSamples: handler => subscribe('session:samples', handler),
+      onGap: handler => subscribe('session:gap', handler),
       onLog: handler => subscribe('session:log', handler),
       onClosed: handler => subscribe('session:closed', handler),
     },

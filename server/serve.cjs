@@ -41,13 +41,41 @@ function userDataDir() {
 }
 
 // ---------------------------------------------------------------- events (SSE)
-const clients = new Set();
+const clients = new Map();
 // Typed arrays (sample values) would otherwise serialize as index-keyed objects.
 const jsonReplacer = (_key, value) => (ArrayBuffer.isView(value) ? Array.from(value) : value);
 function send(channel, payload) {
   if (!clients.size) return;
-  const frame = `data: ${JSON.stringify({ channel, payload }, jsonReplacer)}\n\n`;
-  for (const client of clients) client.write(frame);
+  if (channel !== 'session:samples') {
+    const frame = `data: ${JSON.stringify({ channel, payload }, jsonReplacer)}\n\n`;
+    for (const client of clients.keys()) client.write(frame);
+    return;
+  }
+  // Decimal JSON arrays are expensive and convert NaN gaps to null. Send
+  // Float64 bytes to capable clients. Preserve the original SSE API for
+  // scripts and older clients. All windows share the same serialized frame.
+  let binary, plain;
+  for (const [client, options] of clients) {
+    // A stalled browser must not grow the server's output queue indefinitely
+    // or interfere with raw acquisition and the main-process CSV recorder.
+    if (client.writableLength > 4 * 1024 * 1024) {
+      options.skipped += payload.length;
+      continue;
+    }
+    if (options.skipped) {
+      client.write('data: ' + JSON.stringify({ channel: 'session:gap', payload: options.skipped }) + '\n\n');
+      options.skipped = 0;
+    }
+    if (options.binary) {
+      binary ??= 'data: ' + JSON.stringify({ channel, payload: payload.map(({ values, ...batch }) => ({
+        ...batch, values: Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('base64'),
+      })) }) + '\n\n';
+      client.write(binary);
+    } else {
+      plain ??= 'data: ' + JSON.stringify({ channel, payload }, jsonReplacer) + '\n\n';
+      client.write(plain);
+    }
+  }
 }
 
 function openBrowser(url) {
@@ -123,7 +151,7 @@ const server = http.createServer(async (req, res) => {
     if (parts[1] === 'events' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res.write(': connected\n\n');
-      clients.add(res);
+      clients.set(res, { binary: url.searchParams.get('samples') === 'f64le' && os.endianness() === 'LE', skipped: 0 });
       const keepAlive = setInterval(() => res.write(': ping\n\n'), 15000);
       req.on('close', () => { clearInterval(keepAlive); clients.delete(res); });
       return;
@@ -168,7 +196,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     if (stopping) process.exit(1);
     stopping = true;
     console.log('\nStopping…');
-    for (const client of clients) client.end();
+    for (const client of clients.keys()) client.end();
     server.close();
     backend.shutdown().finally(() => process.exit(0));
   });

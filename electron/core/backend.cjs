@@ -38,6 +38,7 @@ function createBackend(host) {
   };
 
   let session = null;
+  let sessionRequest = 0;
   let sessionInfo = null; // { options, catalog } of the live session, for UIs that attach later
   const adapterPath = () => platform.resolveAdapter(host.appRoot, host.resourcesPath);
   const log = (level, text) => host.send('session:log', { level, text, time: Date.now() });
@@ -54,6 +55,11 @@ function createBackend(host) {
   // Batches arrive every ~10 ms; forward them to the UI at display rate.
   let pendingBatches = [];
   let flushTimer = null;
+  function clearPendingBatches() {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    pendingBatches = [];
+  }
   function queueBatch(batch) {
     pendingBatches.push(batch);
     plugins.emit('samples', batch);
@@ -61,47 +67,81 @@ function createBackend(host) {
   }
 
   async function startSession(options) {
+    const request = ++sessionRequest;
     // Replace a live session quietly: broadcasting session:closed here would make the UI
     // drop the options of the connection it is in the middle of establishing.
+    clearPendingBatches();
     if (session) {
       const previous = session;
       session = null;
       sessionInfo = null;
+      plugins.emit('disconnected', { reason: 'Reconnecting' });
       await previous.stop().catch(() => {});
     }
+    if (request !== sessionRequest) throw new Error('Connection cancelled');
     const executable = options.adapter && options.adapter !== 'builtin'
       ? plugins.adapters().find(item => item.id === options.adapter)?.executable
       : adapterPath();
     const next = new core.AdapterSession(executable);
-    next.on('dap', message => { host.send('session:dap', message); plugins.emit('dap', message); });
-    next.on('samples', queueBatch);
+    next.on('dap', message => {
+      if (session !== next) return;
+      // Ignore temporary halt/run transitions during initialize and attach.
+      // start() returns a consistent snapshot after configurationDone.
+      if (!sessionInfo && ['studio.state', 'stopped', 'continued'].includes(message.event)) {
+        plugins.emit('dap', message);
+        return;
+      }
+      if (message.event === 'studio.catalog') {
+        // Initial catalog travels with start(), avoid cloning a large DWARF tree twice.
+        if (sessionInfo) sessionInfo.catalog = next.catalog;
+        else { plugins.emit('dap', message); return; }
+        if (message.body?.reason === 'flash') {
+          clearPendingBatches();
+          plugins.emit('disconnected', { reason: 'Firmware changed' });
+          sessionInfo.options = { ...sessionInfo.options, elf: message.body.programBinary, flash: false };
+          plugins.emit('connected', { options: sessionInfo.options, state: message.body.state });
+        }
+      }
+      host.send('session:dap', { ...message, studioSessionId: sessionInfo?.id });
+      plugins.emit('dap', message);
+    });
+    next.on('samples', batch => { if (session === next) queueBatch(batch); });
     next.on('log', entry => log(entry.level, entry.text));
     next.on('closed', error => {
       if (session !== next) return;
+      const id = sessionInfo?.id;
       session = null;
       sessionInfo = null;
-      host.send('session:closed', { message: error.message });
+      clearPendingBatches();
+      host.send('session:closed', { message: error.message, sessionId: id });
       plugins.emit('disconnected', { reason: error.message });
     });
     session = next;
     try {
       const result = await next.start(options);
-      sessionInfo = { options, catalog: result.catalog };
+      if (request !== sessionRequest || session !== next) throw new Error('Connection cancelled');
+      sessionInfo = { options, catalog: result.catalog, id: result.state?.sessionId };
       plugins.emit('connected', { options, state: result.state });
       return result;
     } catch (error) {
-      session = null;
+      if (session === next) session = null;
       await next.stop().catch(() => {});
       throw error;
     }
   }
 
   async function stopSession() {
+    const request = ++sessionRequest;
+    clearPendingBatches();
     const current = session;
+    const id = sessionInfo?.id;
     session = null;
     sessionInfo = null;
-    if (current) await current.stop();
-    host.send('session:closed', { message: 'Disconnected' });
+    if (current) {
+      plugins.emit('disconnected', { reason: 'Disconnected' });
+      await current.stop();
+    }
+    if (request === sessionRequest) host.send('session:closed', { message: 'Disconnected', sessionId: id });
   }
 
   function requireSession() {
@@ -174,7 +214,7 @@ function createBackend(host) {
     'session:describe': () => (session && sessionInfo ? sessionInfo : null),
     'session:request': (command, args, timeoutMs) => requireSession().request(command, args, timeoutMs),
     'session:debug': command => requireSession().debug(command),
-    'session:subscribe': (ids, rate) => requireSession().subscribe(ids, rate),
+    'session:subscribe': (ids, rate, backgroundIds, backgroundRate) => requireSession().subscribe(ids, rate, backgroundIds, backgroundRate),
     'plugins:describe': () => ({ ...plugins.describe(), adapters: plugins.adapters().map(({ id, label }) => ({ id, label })) }),
     'plugins:execute': (id, args) => plugins.execute(id, args),
     'plugins:setEnabled': (id, enabled) => {
