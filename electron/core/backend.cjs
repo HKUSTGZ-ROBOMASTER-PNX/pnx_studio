@@ -10,6 +10,7 @@ const core = require('./adapter.cjs');
 const { PluginHost } = require('./plugins.cjs');
 const workspace = require('./workspace.cjs');
 const { createBuilder, codeUri } = require('./build.cjs');
+const { createCsvExports } = require('./csv-export.cjs');
 const { createUpdater } = require('./update.cjs');
 
 /**
@@ -30,6 +31,7 @@ const { createUpdater } = require('./update.cjs');
  */
 function createBackend(host) {
   const builder = createBuilder(host.send);
+  const csvExports = createCsvExports();
   const updater = createUpdater({
     version: host.version, userData: host.userData,
     onProgress: progress => host.send('update:progress', progress),
@@ -51,6 +53,8 @@ function createBackend(host) {
 
   const plugins = new PluginHost({
     session: () => session,
+    reserveCsvOutput: csvExports.reserve,
+    simulated: () => !!sessionInfo?.options.mock,
     broadcast: host.send,
     log,
     storageRoot: path.join(host.userData, 'plugin-data'),
@@ -199,6 +203,10 @@ function createBackend(host) {
     'dialog:openFile': nativeDialog('openFile'),
     'dialog:saveFile': nativeDialog('saveFile'),
     'fs:readText': file => workspace.readText(file),
+    'fs:readRecording': workspace.readRecording,
+    'fs:openCsv': csvExports.open,
+    'fs:appendCsv': csvExports.append,
+    'fs:closeCsv': csvExports.close,
     'fs:writeText': (file, text) => workspace.writeText(file, text),
     'fs:writeBinary': (file, data) => workspace.writeBinary(file, data),
     'fs:listDir': dir => workspace.listDir(dir),
@@ -268,7 +276,7 @@ function createBackend(host) {
     loadPlugins,
     settings: () => settings,
     saveSettings: patch => { settings = { ...settings, ...patch }; saveSettings(); },
-    shutdown: () => Promise.allSettled([updater.cancel(), builder.cancel(), stopSession(), plugins.deactivateAll()]),
+    shutdown: () => Promise.allSettled([updater.cancel(), csvExports.dispose(), builder.cancel(), stopSession(), plugins.deactivateAll()]),
   };
 }
 

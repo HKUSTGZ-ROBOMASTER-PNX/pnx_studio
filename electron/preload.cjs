@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld('host', {
   },
   fs: {
     readText: file => call('fs:readText', file),
+    readRecording: (file, offset) => call('fs:readRecording', file, offset),
+    openCsv: file => call('fs:openCsv', file),
+    appendCsv: (id, text) => call('fs:appendCsv', id, text),
+    closeCsv: (id, commit) => call('fs:closeCsv', id, commit),
     writeText: (file, text) => call('fs:writeText', file, text),
     writeBinary: (file, data) => call('fs:writeBinary', file, data),
     listDir: dir => call('fs:listDir', dir),

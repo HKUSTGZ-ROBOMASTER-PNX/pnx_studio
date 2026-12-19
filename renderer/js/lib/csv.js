@@ -1,21 +1,36 @@
-// CSV for sampled channels. A channel is anything with length, time(i) and value(i).
-
-/**
- * CSV text for channels on one time base: one row per distinct timestamp (merged
- * across channels), blank cells where a channel has no sample at that time.
- */
-export function channelsToCsv(series) {
-  const rows = [['time_s', ...series.map(item => item.label)].join(',')];
-  const cursors = series.map(() => 0);
-  for (;;) {
+// Merge distinct timestamps across channel buffers. Empty cells represent
+// other sampling clocks. Explicit NaNs preserve gaps through CSV review.
+export function* csvChunks(series, targetSize = 256 * 1024) {
+  const quote = text => /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+  const channels = series.map(item => item.channel);
+  const cursors = new Uint32Array(channels.length);
+  const times = channels.map(channel => channel.length ? channel.time(0) : Infinity);
+  const total = channels.reduce((sum, channel) => sum + channel.length, 0);
+  const cells = new Array(channels.length + 1);
+  let data = ['time_s', ...series.map(item => quote(item.label))].join(',') + '\n';
+  let count = 0;
+  while (count < total) {
     let time = Infinity;
-    series.forEach(({ channel }, k) => { if (cursors[k] < channel.length) time = Math.min(time, channel.time(cursors[k])); });
-    if (time === Infinity) break;
-    const cells = series.map(({ channel }, k) => {
-      if (cursors[k] >= channel.length || Math.abs(channel.time(cursors[k]) - time) > 1e-9) return '';
-      return channel.value(cursors[k]++);
-    });
-    rows.push([time.toFixed(9), ...cells].join(','));
+    for (let i = 0; i < times.length; i++) if (times[i] < time) time = times[i];
+    if (!Number.isFinite(time)) throw new Error('Invalid sample timestamp');
+    cells[0] = time.toFixed(9);
+    for (let i = 0; i < channels.length; i++) {
+      if (times[i] - time > 1e-9) { cells[i + 1] = ''; continue; }
+      const channel = channels[i];
+      const value = channel.value(cursors[i]++);
+      cells[i + 1] = Number.isFinite(value) ? value : 'NaN';
+      times[i] = cursors[i] < channel.length ? channel.time(cursors[i]) : Infinity;
+      count++;
+    }
+    data += cells.join(',') + '\n';
+    if (data.length >= targetSize) {
+      yield { data, progress: count / total };
+      data = '';
+    }
   }
-  return `${rows.join('\n')}\n`;
+  if (data) yield { data, progress: 1 };
+}
+
+export function channelsToCsv(series) {
+  return [...csvChunks(series)].map(chunk => chunk.data).join('');
 }

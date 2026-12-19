@@ -32,6 +32,7 @@ function readManifest(directory, source) {
     name: String(manifest.name || manifest.id),
     version: String(manifest.version || '0.0.0'),
     description: String(manifest.description || ''),
+    locales: manifest.locales || {},
     main: manifest.main || null,
     renderer: manifest.renderer || null,
     contributes: {
@@ -97,6 +98,7 @@ class PluginHost {
       apiVersion: API_VERSION,
       plugin: { id: plugin.id, version: plugin.version, directory: plugin.directory },
       storagePath: path.join(this.services.storageRoot, plugin.id),
+      reserveCsvOutput: this.services.reserveCsvOutput,
       log: (text, level = 'info') => this.services.log(level, `[${plugin.id}] ${text}`),
       commands: {
         register: (id, handler) => {
@@ -113,6 +115,40 @@ class PluginHost {
           return session.request(command, args, timeoutMs);
         },
         isConnected: () => !!this.services.session(),
+        isSimulated: () => !!this.services.simulated?.(),
+        // Answer small symbol lookups from the active ELF. Never send an
+        // entire catalog over DAP again just to get a few SRAM addresses.
+        symbolAddresses: names => {
+          const wanted = new Set(names), exact = new Map(), short = new Map();
+          const record = (map, name, address) => {
+            if (!wanted.has(name)) return;
+            if (map.has(name) && map.get(name) !== address) map.set(name, null);
+            else map.set(name, address);
+          };
+          const visit = items => {
+            for (const item of items) {
+              record(exact, item.expression, item.address);
+              record(exact, item.id, item.address);
+              record(short, item.name, item.address);
+              if (item.children?.length) visit(item.children);
+            }
+          };
+          visit(this.services.session()?.catalog || []);
+          return names.map(name => (exact.has(name) ? exact.get(name) : short.get(name)) ?? null);
+        },
+        sampledIds: () => [...(this.services.session()?.sampledIds || [])],
+        channelNames: ids => {
+          const names = new Map(), wanted = new Set(ids);
+          const find = items => {
+            for (const item of items) {
+              if (!wanted.size) return;
+              if (wanted.delete(item.id) && item.expression) names.set(item.id, item.expression);
+              if (item.children?.length) find(item.children);
+            }
+          };
+          find(this.services.session()?.catalog || []);
+          return ids.map(id => names.get(id) || id);
+        },
         /** Events: 'samples', 'dap', 'connected', 'disconnected'. */
         on: (event, handler) => {
           if (!this.listeners.has(event)) this.listeners.set(event, new Set());
@@ -162,7 +198,7 @@ class PluginHost {
     return {
       apiVersion: API_VERSION,
       plugins: this.plugins.map(plugin => ({
-        id: plugin.id, name: plugin.name, version: plugin.version, description: plugin.description,
+        id: plugin.id, name: plugin.name, version: plugin.version, description: plugin.description, locales: plugin.locales,
         source: plugin.source, enabled: plugin.enabled, hasMain: !!plugin.main,
         renderer: plugin.enabled && plugin.renderer ? `${this.services.assetBase || 'studio://plugins'}/${plugin.id}/${plugin.renderer.replaceAll('\\', '/')}` : null,
         contributes: plugin.contributes,

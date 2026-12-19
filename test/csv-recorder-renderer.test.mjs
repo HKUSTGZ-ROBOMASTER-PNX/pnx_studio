@@ -31,17 +31,23 @@ test('recorder expands structure members, deduplicates and clears the list', asy
     host: { dialog: {} }, views: { register: (id, def) => { view = def; } }, commands: { register() {} },
   };
   activate(studio);
-  const container = new Element('main'); view.render(container);
+  const container = new Element('main');
+  const panel = view.render(container);
+  panel.onShow();
   const button = label => container.walk().find(el => el.tag === 'button' && el.textContent === label);
   button('Add variable').props.onclick({ currentTarget: {} });
   assert.equal(options.aggregates, true);
   selected(vars); selected(vars.children[0]);
   assert.deepEqual(config.keys, ['s.a', 's.n.b']);
   await Promise.resolve();
+  panel.onHide();
   onMessage({ type: 'state', state: { recording: true } });
   assert.equal(button('Clear list').disabled, true);
   button('Clear list').props.onclick();
   assert.equal(config.keys.length, 2);
+  panel.onShow();
+  assert.ok(button('Stop recording'));
+  assert.ok(container.textContent.includes('s.n.b'));
   onMessage({ type: 'state', state: { recording: false } });
   button('Clear list').props.onclick();
   assert.deepEqual(config.keys, []);

@@ -50,6 +50,26 @@ function readText(file) {
   return { path: path.resolve(file), text: fs.readFileSync(file, 'utf8'), mtimeMs: stat.mtimeMs };
 }
 
+// Waveform recordings can run for hours. Read bounded chunks ending on a
+// newline so both the browser and Electron can advance by byte offset.
+async function readRecording(file, offset = 0) {
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid recording offset');
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    const { size } = stat;
+    if (!stat.isFile() || offset > size) throw new Error('Invalid recording file');
+    const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size - offset));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+    let length = bytesRead;
+    if (offset + bytesRead < size) {
+      length = buffer.subarray(0, bytesRead).lastIndexOf(10) + 1;
+      if (!length) throw new Error('CSV row exceeds 256 KiB');
+    }
+    return { text: buffer.toString('utf8', 0, length), next: offset + length, size };
+  } finally { await handle.close(); }
+}
+
 function writeText(file, text) {
   if (typeof text !== 'string') throw new Error('text must be a string');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -147,4 +167,4 @@ async function findElfs(root) {
   return found;
 }
 
-module.exports = { readText, writeText, writeBinary, listDir, findFiles, findElfs, projectFiles, roots, isFile, readConfig, writeConfig };
+module.exports = { readText, readRecording, writeText, writeBinary, listDir, findFiles, findElfs, projectFiles, roots, isFile, readConfig, writeConfig };
