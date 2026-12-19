@@ -77,7 +77,9 @@ The configured poll period is only used while the observed backlog is zero. If a
 
 ## Performance diagnostics
 
-The status view separates raw DAP work from successfully persisted protocol payload:
+The overview shows saved frames, the actual MCU sample rate for Phase 2, saved payload throughput, and reader losses. Expand **MCU sampling quality** to inspect DWT-based sample intervals and timestamp anomalies.
+
+**Studio read diagnostics** shows the longest batch read chain time. It measures both write-counter reads and ring data reads, plus decoding when the overwrite check passes. CSV writing and idle polling have separate timers. Expanded diagnostics include:
 
 - raw bytes, wall-clock throughput, active DAP throughput, call count, and cumulative `readMemory` time;
 - counter-read and ring-data call counts/times;
@@ -88,6 +90,8 @@ The status view separates raw DAP work from successfully persisted protocol payl
 - saved payload bytes and effective saved throughput.
 
 Raw bytes include the Phase 2 metadata reads, counter reads around each batch (and initialization), plus ring bytes even if a later overwrite check discards the batch. Saved bytes count only frame payload whose CSV write completed. These metrics distinguish a slow DAP path, worker contention, decoding, disk backpressure, idle sleeping, and overwrite discards without per-frame logging.
+
+Expand **Target information** to see the read-only acquisition symbols and their addresses from the current ELF. **Advanced acquisition settings** contains the protocol mode, batch size, idle poll interval, nominal sample rate, and capacity for the Phase 1 integer stream. Phase 2 capacity is derived from the firmware channel count and the 32 KiB ring budget.
 
 ## STM32H723 integration
 
@@ -103,7 +107,7 @@ The recommended layout reserves the final 64 KiB of the 320 KiB RAM_D1 AXI SRAM 
 1. Compile only `stm32h723_multichannel_acquisition.cpp`, optionally defining `PNX_ACQ_CHANNEL_COUNT`; do not compile the Phase 1 producer at the same time.
 2. Merge `acquisition_ram.ld`, configure the entire `ACQ_RAM` region as non-cacheable, and call `init(SystemCoreClock)` after final clock setup.
 3. Publish a fixed-size float array from the sampling ISR. Verify all four symbols in the ELF/map and confirm the reported timestamp frequency matches the DWT core clock.
-4. Connect without halting the running target. Select **Compact float channels + DWT timestamp**, configure channel names and the nominal diagnostic rate, keep the default batch size `1024`, then start a CSV recording.
+4. Connect without halting the running target. Use the default **Compact float channels + DWT timestamp** mode, set the CSV channel names, then start a recording. Keep the default batch size `1024` and adjust the nominal diagnostic rate in **Advanced acquisition settings** if the firmware uses a different sample rate.
 5. Confirm the displayed frame size/capacity, actual sample rate, period statistics, peak backlog, and error counters. Independently verify CSV timestamp deltas and float values.
 
 ## Phase 1 hardware test procedure
@@ -111,7 +115,7 @@ The recommended layout reserves the final 64 KiB of the 320 KiB RAM_D1 AXI SRAM 
 1. Integrate the supplied producer and linker sections. Configure the dedicated MPU region and a timer Update Event at exactly 1000 Hz.
 2. Build the ELF and confirm both symbols and addresses in the linker map. Flash using the normal project workflow.
 3. Connect PNX Studio in Debug or Monitor mode and leave the MCU running. Open **High-speed Acquisition**.
-4. Select `g_acq_ring` and `g_acq_write_count` from the ELF catalog, or enter their addresses manually. Keep capacity `4096`, sample rate `1000`, batch size `1024`, and poll period `10 ms` for the first run.
+4. Select **Phase 1 integer test** in **Advanced acquisition settings**. Studio resolves `g_acq_ring` and `g_acq_write_count` from the active ELF. Keep capacity `4096`, sample rate `1000`, batch size `1024`, and idle poll interval `10 ms` for the first run.
 5. Choose a local CSV path and start acquisition. Do not invoke pause, reset, flash, variable writes, or peripheral writes during the run.
 6. Run for at least 60 seconds, then stop. Confirm about 60000 captured rows (allowing for start/stop timing), effective payload throughput near 8000 B/s, and all of the following at zero: overflow count, lost frames, duplicate frames, out-of-order frames, and check failures.
 7. Independently scan the saved CSV: every row must satisfy `check == (~sequence >>> 0)` and consecutive sequences must advance by one modulo `uint32_t`.

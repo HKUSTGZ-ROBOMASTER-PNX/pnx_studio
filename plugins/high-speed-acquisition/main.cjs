@@ -7,6 +7,13 @@ const {
   RingBufferReader, COMPACT_FLOAT_MODE, powerOfTwoCapacity, uint32LE,
 } = require('./ring-reader.cjs');
 
+const TARGET_SYMBOLS = {
+  bufferAddress: 'g_acq_ring',
+  writeCountAddress: 'g_acq_write_count',
+  channelCountAddress: 'g_acq_channel_count',
+  timestampFrequencyAddress: 'g_acq_timestamp_frequency',
+};
+
 let contextRef = null;
 let active = null;
 let state = idleState();
@@ -40,15 +47,6 @@ function publish(force = false) {
   contextRef.postMessage({ type: 'state', state });
 }
 
-function parseAddress(value, label) {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff) return value;
-  if (typeof value === 'string' && /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(value.trim())) {
-    const parsed = Number(value.trim());
-    if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 0xffff_ffff) return parsed;
-  }
-  throw new Error(`Invalid ${label} address`);
-}
-
 function flattenVariables(items, output = []) {
   for (const item of items || []) {
     output.push(item);
@@ -57,24 +55,16 @@ function flattenVariables(items, output = []) {
   return output;
 }
 
-async function resolveAddresses(config) {
-  const requested = [
-    ['buffer', 'bufferAddress', 'bufferSymbol'],
-    ['write_count', 'writeCountAddress', 'writeCountSymbol'],
-  ];
-  if (config.mode === COMPACT_FLOAT_MODE) requested.push(
-    ['channel_count', 'channelCountAddress', 'channelCountSymbol'],
-    ['timestamp_frequency', 'timestampFrequencyAddress', 'timestampFrequencySymbol']);
-  const values = Object.fromEntries(requested.map(([, addressKey]) => [addressKey, config[addressKey]]));
-  if (requested.some(([, addressKey]) => values[addressKey] === '' || values[addressKey] == null)) {
-    const catalog = await contextRef.core.request('studio/getCatalog', {});
-    const variables = flattenVariables(catalog.variables);
-    const find = name => variables.find(item => item.id === name || item.name === name || item.expression === name);
-    for (const [, addressKey, symbolKey] of requested) {
-      if (values[addressKey] === '' || values[addressKey] == null) values[addressKey] = find(config[symbolKey])?.address;
-    }
-  }
-  return Object.fromEntries(requested.map(([label, addressKey]) => [addressKey, parseAddress(values[addressKey], label)]));
+async function targetInfo({ mode } = {}) {
+  const connected = contextRef.core.isConnected();
+  const variables = connected ? flattenVariables((await contextRef.core.request('studio/getCatalog', {})).variables) : [];
+  const required = Object.entries(TARGET_SYMBOLS)
+    .filter(([key]) => mode !== 'integer-test' || key === 'bufferAddress' || key === 'writeCountAddress');
+  const symbols = required.map(([key, name]) => {
+    const address = variables.find(item => item.name === name || item.expression === name || item.id === name)?.address;
+    return { key, name, address: Number.isInteger(address) && address > 0 && address <= 0xffff_ffff ? address : null };
+  });
+  return { connected, symbols };
 }
 
 async function readMemory(address, length) {
@@ -151,10 +141,9 @@ function validateConfig(input) {
     startAt: 'latest', ...input,
   };
   if (!['integer-test', COMPACT_FLOAT_MODE].includes(config.mode)) throw new Error('Unknown acquisition mode');
-  for (const [name, minimum, maximum] of [
-    ['capacity', 2, 1_000_000], ['batchSize', 1, 1_000_000],
-    ['pollPeriodMs', 1, 60_000], ['sampleRate', 1, 1_000_000],
-  ]) {
+  const counts = [['batchSize', 1, 1_000_000], ['pollPeriodMs', 1, 60_000], ['sampleRate', 1, 1_000_000]];
+  if (config.mode === 'integer-test') counts.push(['capacity', 2, 1_000_000]);
+  for (const [name, minimum, maximum] of counts) {
     if (!Number.isInteger(config[name]) || config[name] < minimum || config[name] > maximum) throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
   }
   if (typeof config.file !== 'string' || !config.file.trim()) throw new Error('Output path is required');
@@ -257,10 +246,14 @@ async function start(input = {}) {
   if (active) throw new Error('Acquisition is already running');
   if (!contextRef.core.isConnected()) throw new Error('No target connected');
   const config = validateConfig(input);
-  const addresses = await resolveAddresses(config);
+  const target = await targetInfo(config);
+  if (!target.connected) throw new Error('No target connected');
+  const missing = target.symbols.filter(symbol => symbol.address == null);
+  if (missing.length) throw new Error(`Missing acquisition symbols in the current ELF: ${missing.map(symbol => symbol.name).join(', ')}`);
+  const addresses = Object.fromEntries(target.symbols.map(({ key, address }) => [key, address]));
   fs.mkdirSync(path.dirname(path.resolve(config.file)), { recursive: true });
   const sink = new CsvSink(config.file);
-  state = { ...idleState(), phase: 'starting', file: config.file, bufferAddress: addresses.bufferAddress, writeCountAddress: addresses.writeCountAddress };
+  state = { ...idleState(), phase: 'starting', mode: config.mode, file: config.file, ...addresses };
   publish(true);
   try {
     await sink.open();
@@ -329,6 +322,7 @@ exports.activate = context => {
   context.commands.register('start', start);
   context.commands.register('stop', stop);
   context.commands.register('state', () => state);
+  context.commands.register('targetInfo', targetInfo);
   context.core.on('disconnected', event => {
     if (!active) return;
     const reason = `Debug session disconnected${event?.reason ? `: ${event.reason}` : ''}`;
@@ -342,4 +336,4 @@ exports.deactivate = async () => {
 };
 
 exports.CsvSink = CsvSink;
-exports._test = { flattenVariables, parseAddress, validateConfig, channelNames, acquisitionLoop };
+exports._test = { flattenVariables, validateConfig, channelNames, acquisitionLoop };

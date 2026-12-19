@@ -397,6 +397,7 @@ test('main loop drains backlog immediately without applying the idle poll delay'
 test('main plugin resolves Phase 2 ELF symbols and never writes or controls the target', async () => {
   const target = new SimulatedTarget();
   let activeTarget = target;
+  let omitTimestampSymbol = false;
   const commands = {};
   const listeners = {};
   const requests = [];
@@ -413,7 +414,9 @@ test('main plugin resolves Phase 2 ELF symbols and never writes or controls the 
           { name: 'g_acq_ring', address: activeTarget.bufferAddress },
           { name: 'g_acq_write_count', address: activeTarget.writeCountAddress },
           { name: 'g_acq_channel_count', address: activeTarget.channelCountAddress },
-          { name: 'g_acq_timestamp_frequency', address: activeTarget.timestampFrequencyAddress },
+          ...(omitTimestampSymbol ? [] : [
+            { name: 'g_acq_timestamp_frequency', address: activeTarget.timestampFrequencyAddress },
+          ]),
         ] };
         const address = Number(args.memoryReference);
         return { data: (await activeTarget.readMemory(address, args.count)).toString('base64') };
@@ -421,8 +424,12 @@ test('main plugin resolves Phase 2 ELF symbols and never writes or controls the 
     },
     postMessage() {}, log() {},
   });
+  const integerInfo = await commands.targetInfo({ mode: 'integer-test' });
+  assert.deepEqual(integerInfo.symbols.map(({ name, address }) => [name, address]), [
+    ['g_acq_ring', target.bufferAddress], ['g_acq_write_count', target.writeCountAddress],
+  ]);
   await commands.start({
-    file: output, bufferAddress: target.bufferAddress, writeCountAddress: target.writeCountAddress,
+    file: output,
     capacity: target.capacity, batchSize: 4, pollPeriodMs: 1, sampleRate: 1000,
   });
   target.produce(6);
@@ -436,11 +443,17 @@ test('main plugin resolves Phase 2 ELF symbols and never writes or controls the 
   const phase2 = new SimulatedFloatTarget();
   activeTarget = phase2;
   const phase2Output = path.join(path.dirname(output), 'phase2.csv');
+  const compactInfo = await commands.targetInfo({ mode: COMPACT_FLOAT_MODE });
+  assert.deepEqual(compactInfo.symbols.map(({ name, address }) => [name, address]), [
+    ['g_acq_ring', phase2.bufferAddress], ['g_acq_write_count', phase2.writeCountAddress],
+    ['g_acq_channel_count', phase2.channelCountAddress], ['g_acq_timestamp_frequency', phase2.timestampFrequencyAddress],
+  ]);
   await commands.start({
     mode: COMPACT_FLOAT_MODE, file: phase2Output,
-    bufferSymbol: 'g_acq_ring', writeCountSymbol: 'g_acq_write_count',
-    channelCountSymbol: 'g_acq_channel_count', timestampFrequencySymbol: 'g_acq_timestamp_frequency',
-    channelNames: 'angle,velocity', batchSize: 4, pollPeriodMs: 1, sampleRate: 1000,
+    bufferSymbol: 'old_ring', writeCountSymbol: 'old_write_count',
+    channelCountSymbol: 'old_channel_count', timestampFrequencySymbol: 'old_timestamp_frequency',
+    bufferAddress: 1, writeCountAddress: 2, channelCountAddress: 3, timestampFrequencyAddress: 4,
+    channelNames: 'angle,velocity', capacity: NaN, batchSize: 4, pollPeriodMs: 1, sampleRate: 1000,
   });
   phase2.produce([1.5, -2.25]);
   phase2.produce([2.5, -3.25]);
@@ -453,11 +466,19 @@ test('main plugin resolves Phase 2 ELF symbols and never writes or controls the 
   assert.equal(phase2Rows[0], 'time_s,sequence,timestamp_cycles,angle,velocity');
   assert.equal(phase2Rows[2], '0.001000000,1,100,2.5,-3.25');
 
+  omitTimestampSymbol = true;
+  const missingOutput = path.join(path.dirname(output), 'missing.csv');
+  const requestStart = requests.length;
+  await assert.rejects(commands.start({
+    mode: COMPACT_FLOAT_MODE, file: missingOutput, timestampFrequencyAddress: phase2.timestampFrequencyAddress,
+  }), /g_acq_timestamp_frequency/);
+  assert.deepEqual(requests.slice(requestStart), ['studio/getCatalog']);
+  assert.equal(fs.existsSync(missingOutput), false);
+  omitTimestampSymbol = false;
+
   const disconnectedOutput = path.join(path.dirname(output), 'disconnected.csv');
   await commands.start({
     mode: COMPACT_FLOAT_MODE, file: disconnectedOutput,
-    bufferAddress: phase2.bufferAddress, writeCountAddress: phase2.writeCountAddress,
-    channelCountAddress: phase2.channelCountAddress, timestampFrequencyAddress: phase2.timestampFrequencyAddress,
     batchSize: 4, pollPeriodMs: 100, sampleRate: 1000,
   });
   listeners.disconnected({ reason: 'probe removed' });

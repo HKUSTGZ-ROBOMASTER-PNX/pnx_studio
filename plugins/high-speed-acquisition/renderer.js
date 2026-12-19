@@ -4,184 +4,324 @@ const ZH = {
   'Start acquisition': '开始采集',
   'Stop acquisition': '停止采集',
   'Protocol mode': '协议模式',
-  'Compact float channels + DWT timestamp': '紧凑 Float 通道 + DWT 时间戳',
+  'Compact float channels + DWT timestamp': '紧凑 Float + DWT 时间戳',
   'Legacy float-channel mode (incompatible)': '旧版 Float 通道模式（不兼容）',
   'Phase 1 integer test': 'Phase 1 整数流测试',
-  'Ring buffer symbol': 'Ring Buffer 符号',
-  'write_count symbol': 'write_count 符号',
-  'channel_count symbol': 'channel_count 符号',
-  'timestamp_frequency symbol': 'timestamp_frequency 符号',
-  'Buffer address (optional)': 'Buffer 地址（可选）',
-  'write_count address (optional)': 'write_count 地址（可选）',
-  'channel_count address (optional)': 'channel_count 地址（可选）',
-  'timestamp_frequency address (optional)': 'timestamp_frequency 地址（可选）',
-  'Channel names': '通道名称',
-  'Capacity (Phase 1 samples)': '容量（仅 Phase 1 samples）',
-  'Batch size (samples)': '批量大小（samples）',
-  'Poll period (ms)': '轮询周期（ms）',
+  'CSV channel names': 'CSV 通道名称',
+  'Integer ring capacity (frames)': '整数模式环形缓冲容量（帧）',
+  'Batch size (frames)': '批量大小（帧）',
+  'Idle poll interval (ms)': '空闲轮询间隔（ms）',
   'Nominal sample rate (Hz)': '标称采样率（Hz）',
-  'Status': '状态', 'Samples': '累计样本', 'Effective throughput': '有效吞吐量',
-  'Backlog': 'Buffer backlog', 'Maximum read latency': '最大读取延迟',
-  'Peak backlog': 'Peak backlog', 'Frame layout': '帧布局',
-  'Actual sample rate': '实际采样率', 'Sample period mean': '采样周期均值',
-  'Sample period min / max': '采样周期最小值 / 最大值', 'Sample period std.dev.': '采样周期标准差',
-  'Overflows': 'Overflow 次数', 'Overflow samples': '覆盖样本',
-  'Recovery skipped': '恢复时跳过样本',
-  'Lost / duplicate / out-of-order': '丢帧 / 重复 / 乱序', 'Check failures': '校验失败',
-  'Raw DAP throughput': 'DAP 原始吞吐量', 'Raw / saved bytes': 'DAP 读取 / 有效保存字节',
-  'DAP active throughput': 'DAP 活跃读取吞吐量',
-  'readMemory calls / time': 'readMemory 调用 / 耗时', 'Counter read time': '计数器读取耗时',
-  'Data read time': '数据读取耗时', 'Decode / CSV time': '解码 / CSV 写入耗时',
-  'Poll wait time': '轮询等待耗时', 'Discarded batches': '丢弃批次',
+  'Acquisition idle': '待开始',
+  'Acquisition starting': '正在启动',
+  'Acquisition running': '采集中',
+  'Acquisition stopping': '正在停止',
+  'Acquisition stopped': '已停止',
+  'Acquisition disconnected': '目标已断开',
+  'Acquisition error': '采集出错',
   'Connect a target before acquisition.': '开始采集前请先连接目标。',
+  'Select a supported protocol mode before acquisition.': '开始采集前请选择受支持的协议模式。',
   'Select CSV output': '选择 CSV 输出文件',
-  'Address fields override symbols. Leave them empty to resolve names from the current ELF catalog.':
-    '地址字段优先于符号；留空时从当前 ELF 变量目录解析符号名。',
-  'Acquisition only reads memory through the active session; it never writes, halts, or resets the MCU.':
-    '采集仅通过当前会话读取内存，不会写入、暂停或复位 MCU。',
-  'The compact-mode CSV sequence is inferred from the Studio read cursor; it is not stored in MCU frames.':
-    '紧凑模式 CSV 的 sequence 由 Studio 读取游标推算，并未存储在 MCU 帧中。',
+  'CSV output': 'CSV 文件',
+  'Saved samples': '已保存帧数',
+  'Saved payload rate': '有效吞吐量',
+  'Reader lost frames': '读取端丢失帧',
+  'MCU actual sample rate': 'MCU 实际采样率',
+  'MCU sampling quality': 'MCU 采样质量',
+  'MCU longest sample interval': 'MCU 最长采样间隔',
+  'Sample interval mean': '采样间隔均值',
+  'Sample interval min': '最短采样间隔',
+  'Sample interval std. dev.': '采样间隔标准差',
+  'DWT timestamp anomalies': 'DWT 时间戳异常',
+  'Studio read diagnostics': 'Studio 读取诊断',
+  'Studio batch read chain time (max)': 'Studio 单批读取链路耗时（最大）',
+  'Includes both write_count reads and the ring data read, plus decoding when the overwrite check passes. CSV writing and idle polling are timed separately.':
+    '统计两次 write_count 读取和环形缓冲数据读取，通过覆盖检查的批次还计入解码。CSV 写入及空闲轮询单独计时。',
+  'Buffer backlog / peak': '当前积压 / 峰值',
+  'Overflows / overwritten frames': '溢出次数 / 覆盖帧',
+  'Recovery skipped frames': '恢复时跳过帧',
+  'Discarded batches': '覆盖导致丢弃的批次',
+  'Raw DAP throughput': 'DAP 原始吞吐量',
+  'DAP active / ring data throughput': 'DAP 活跃 / 环形缓冲数据吞吐量',
+  'DAP bytes / saved payload': 'DAP 读取字节 / 已保存有效负载',
+  'readMemory calls / time': 'readMemory 调用 / 耗时',
+  'Counter reads / time': '计数器读取次数 / 耗时',
+  'Ring data reads / time': '环形缓冲数据读取次数 / 耗时',
+  'Decode / CSV write time': '解码 / CSV 写入耗时',
+  'Idle poll waits / time': '空闲轮询等待次数 / 耗时',
+  'Integer-stream checks': '整数流校验',
+  'Duplicate / out-of-order frames': '重复 / 乱序帧',
+  'Check failures': '校验失败',
+  'Target information': '目标信息',
+  'Advanced acquisition settings': '高级采集设置',
+  'Looking up ELF symbols…': '正在解析 ELF 符号…',
+  'ELF symbols available': 'ELF 采集符号齐全',
+  'Missing ELF symbols: {names}': '当前 ELF 缺少采集符号：{names}',
+  'Frame layout': '帧布局',
+  '{channels} channels · {bytes} B/frame · {capacity} frames':
+    '{channels} 通道 · {bytes} B/帧 · {capacity} 帧',
+  '{bytes} B/frame · {capacity} frames': '{bytes} B/帧 · {capacity} 帧',
+  'DWT clock': 'DWT 时钟',
+  'Symbol': '符号',
+  'ELF address': 'ELF 地址',
+  'Not found': '未找到',
+  'Capture is read-only. Addresses are resolved from the active ELF.':
+    '采集只读目标内存，地址由当前 ELF 解析。',
+  'Compact CSV sequence values come from the Studio read cursor.':
+    '紧凑模式的 CSV 序号由 Studio 读取游标推算。',
+  'Batch size limits each read. The idle interval applies only when there is no backlog.':
+    '批量大小限制每轮读取的帧数，空闲轮询间隔仅在没有积压时生效。',
 };
 
+const COMPACT_MODE = 'float-channels-dwt-compact';
 const DEFAULT_CONFIG = {
-  mode: 'float-channels-dwt-compact',
-  bufferSymbol: 'g_acq_ring', writeCountSymbol: 'g_acq_write_count',
-  channelCountSymbol: 'g_acq_channel_count', timestampFrequencySymbol: 'g_acq_timestamp_frequency',
-  bufferAddress: '', writeCountAddress: '', capacity: 4096,
-  channelCountAddress: '', timestampFrequencyAddress: '', channelNames: '',
-  batchSize: 1024, pollPeriodMs: 10, sampleRate: 1000,
+  mode: COMPACT_MODE, channelNames: '', capacity: 4096, batchSize: 1024, pollPeriodMs: 10,
+  sampleRate: 1000,
+};
+const PHASE_LABEL = {
+  idle: 'Acquisition idle', starting: 'Acquisition starting', running: 'Acquisition running',
+  stopping: 'Acquisition stopping', stopped: 'Acquisition stopped', disconnected: 'Acquisition disconnected',
+  error: 'Acquisition error',
 };
 
-function flatten(items, output = []) {
-  for (const item of items || []) { output.push(item); flatten(item.children, output); }
-  return output;
-}
-
-function numericInput(h, label, value, onChange, options = {}) {
-  const input = h('input', { class: 'input mono', type: 'number', value, min: options.min, max: options.max,
-    onchange: event => onChange(Number(event.target.value)) });
-  return h('label', { style: { display: 'grid', gap: '4px' } }, h('span', { class: 'faint' }, label), input);
-}
+const STYLES = `
+.hsa-view { display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow: auto; }
+.hsa-view .hsa-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.hsa-view .hsa-context .faint { overflow-wrap: anywhere; }
+.hsa-view .hsa-file { font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.hsa-view .hsa-fields { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }
+.hsa-view .hsa-field { display: grid; gap: 4px; }
+.hsa-view .hsa-field .input { width: 100%; }
+.hsa-view .hsa-metrics { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); margin: 0; }
+.hsa-view .hsa-metric { border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); padding: 8px 10px; min-width: 0; }
+.hsa-view .hsa-metric dt { font-size: 11px; }
+.hsa-view .hsa-metric dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.hsa-view details { border: 1px solid var(--line); border-radius: 6px; }
+.hsa-view summary { padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.hsa-view .hsa-detail { display: grid; gap: 8px; padding: 0 10px 10px; }
+.hsa-view .hsa-symbols { width: 100%; border-collapse: collapse; table-layout: fixed; user-select: text; }
+.hsa-view .hsa-symbols th, .hsa-view .hsa-symbols td { text-align: left; padding: 5px 3px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.hsa-view .hsa-symbols th:first-child { width: 64%; }
+.hsa-view [hidden] { display: none; }
+`;
 
 export function activate(studio) {
   const { h, icon, notify } = studio.ui;
   const { t, addTranslations } = studio.i18n;
   addTranslations('zh', ZH);
-  const config = { ...DEFAULT_CONFIG, ...studio.storage.get('config', {}) };
+
+  const saved = studio.storage.get('config', {});
+  const config = Object.fromEntries(Object.entries(DEFAULT_CONFIG).map(([key, fallback]) => [key, saved[key] ?? fallback]));
+  const persist = () => studio.storage.set('config', config);
   let state = { phase: 'idle' };
   let mounted = false;
+  let actionPending = false;
+  let target = null;
+  let targetError = '';
+  let targetRequest = 0;
+  let connected = studio.session.connected;
 
-  const persist = () => studio.storage.set('config', config);
-  const makeTextInput = (label, key, list) => h('label', { style: { display: 'grid', gap: '4px' } },
-    h('span', { class: 'faint' }, t(label)),
-    h('input', { class: 'input mono', value: config[key], list,
-      oninput: event => { config[key] = event.target.value.trim(); persist(); } }));
-  const modeSelect = h('select', { class: 'input', onchange: event => { config.mode = event.target.value; persist(); } },
-    ...(config.mode === 'float-channels'
-      ? [h('option', { value: 'float-channels', selected: true, disabled: true }, t('Legacy float-channel mode (incompatible)'))]
-      : []),
-    h('option', { value: 'float-channels-dwt-compact', selected: config.mode === 'float-channels-dwt-compact' }, t('Compact float channels + DWT timestamp')),
-    h('option', { value: 'integer-test', selected: config.mode === 'integer-test' }, t('Phase 1 integer test')));
-  const channelNamesInput = h('textarea', { class: 'input mono', rows: 2, placeholder: 'channel_0, channel_1',
-    oninput: event => { config.channelNames = event.target.value; persist(); } }, config.channelNames);
-
-  const symbols = h('datalist', { id: 'high-speed-acquisition-symbols' });
-  const refreshSymbols = () => {
-    const values = flatten(studio.session.catalog).filter(item => item.address != null);
-    symbols.replaceChildren(...values.map(item => h('option', { value: item.expression || item.name || item.id }, `0x${Number(item.address).toString(16)}`)));
+  const field = (label, input) => h('label', { class: 'hsa-field' }, h('span', { class: 'faint' }, t(label)), input);
+  const editable = [];
+  const numberField = (label, key, min) => {
+    const input = h('input', { class: 'input mono', type: 'number', value: config[key], min,
+      onchange: event => { config[key] = Number(event.target.value); persist(); } });
+    editable.push(input);
+    return field(label, input);
   };
+  const modeLabel = value => ({
+    [COMPACT_MODE]: 'Compact float channels + DWT timestamp',
+    'integer-test': 'Phase 1 integer test',
+    'float-channels': 'Legacy float-channel mode (incompatible)',
+  })[value];
+  const modeOption = (value, disabled = false) => h('option', { value, disabled,
+    selected: config.mode === value }, t(modeLabel(value)));
+  const modeSelect = h('select', { class: 'input', onchange: event => {
+    config.mode = event.target.value;
+    persist();
+    void refreshTarget();
+  } },
+    ...(config.mode === 'float-channels' ? [modeOption('float-channels', true)] : []),
+    modeOption(COMPACT_MODE), modeOption('integer-test'));
+  const channelNamesInput = h('input', { class: 'input mono', placeholder: 'channel_0, channel_1',
+    value: config.channelNames, oninput: event => { config.channelNames = event.target.value; persist(); } });
+  const channelNamesField = field('CSV channel names', channelNamesInput);
+  const capacityField = numberField('Integer ring capacity (frames)', 'capacity', 2);
+  const settingsFields = h('div', { class: 'hsa-fields' }, field('Protocol mode', modeSelect),
+    numberField('Batch size (frames)', 'batchSize', 1),
+    numberField('Idle poll interval (ms)', 'pollPeriodMs', 1),
+    numberField('Nominal sample rate (Hz)', 'sampleRate', 1), capacityField);
+  editable.push(modeSelect, channelNamesInput);
 
-  const phase = h('div', { class: 'mono' });
-  const file = h('div', { class: 'mono faint', style: { overflowWrap: 'anywhere', fontSize: '12px' } });
-  const metrics = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' } });
+  const phase = h('span', { role: 'status' });
+  const modeSummary = h('span');
+  const targetStatus = h('span', { class: 'faint' });
+  const file = h('div', { class: 'hsa-file mono faint' });
+  const overview = h('dl', { class: 'hsa-metrics' });
+  const mcuSummary = h('span', { class: 'faint' });
+  const studioSummary = h('span', { class: 'faint' });
+  const mcuMetrics = h('dl', { class: 'hsa-metrics' });
+  const studioMetrics = h('dl', { class: 'hsa-metrics' });
+  const layout = h('div', { class: 'faint' });
+  const dwtClock = h('div', { class: 'faint' });
+  const symbols = h('tbody');
   const startButton = h('button', { class: 'btn primary' });
+  const detail = (title, summary, ...content) => h('details', null,
+    h('summary', null, t(title), summary), h('div', { class: 'hsa-detail' }, ...content));
+  const mcuDetails = detail('MCU sampling quality', mcuSummary, mcuMetrics);
+  const studioDetails = detail('Studio read diagnostics', studioSummary,
+    h('div', { class: 'faint' }, t('Includes both write_count reads and the ring data read, plus decoding when the overwrite check passes. CSV writing and idle polling are timed separately.')),
+    studioMetrics);
+  const targetDetails = detail('Target information', null, layout, dwtClock,
+    h('table', { class: 'hsa-symbols' }, h('thead', null, h('tr', null,
+      h('th', { scope: 'col' }, t('Symbol')), h('th', { scope: 'col' }, t('ELF address')))), symbols),
+    h('div', { class: 'faint' }, t('Capture is read-only. Addresses are resolved from the active ELF.')));
+  const settings = detail('Advanced acquisition settings', null, settingsFields,
+    h('div', { class: 'faint' }, t('Batch size limits each read. The idle interval applies only when there is no backlog.')));
+  const sequenceNote = h('div', { class: 'faint' }, t('Compact CSV sequence values come from the Studio read cursor.'));
 
-  const stop = async () => {
-    try { state = await studio.main.invoke('stop'); render(); }
-    catch (error) { notify(error.message, 'error'); }
-  };
-  const start = async () => {
-    if (!studio.session.connected) { notify(t('Connect a target before acquisition.'), 'warn'); return; }
-    const output = await studio.host.dialog.saveFile({ title: t('Select CSV output'), defaultPath: 'high-speed-acquisition.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
-    if (!output) return;
+  const active = () => ['starting', 'running', 'stopping'].includes(state.phase);
+  startButton.onclick = async () => {
+    if (actionPending) return;
+    const stopping = active();
+    if (!stopping && !studio.session.connected) {
+      notify(t('Connect a target before acquisition.'), 'warn');
+      return;
+    }
+    if (!stopping && ![COMPACT_MODE, 'integer-test'].includes(config.mode)) {
+      notify(t('Select a supported protocol mode before acquisition.'), 'warn');
+      return;
+    }
+    actionPending = true;
+    render();
     try {
-      state = await studio.main.invoke('start', { ...config, file: output });
+      if (stopping) {
+        state = await studio.main.invoke('stop');
+      } else {
+        const output = await studio.host.dialog.saveFile({ title: t('Select CSV output'),
+          defaultPath: 'high-speed-acquisition.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
+        if (output) state = await studio.main.invoke('start', { ...config, file: output });
+      }
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      actionPending = false;
       render();
-    } catch (error) { notify(error.message, 'error'); render(); }
+    }
   };
-  startButton.onclick = () => ['starting', 'running', 'stopping'].includes(state.phase) ? stop() : start();
 
-  const setNumber = key => value => { config[key] = value; persist(); };
-  const form = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' } },
-    h('label', { style: { display: 'grid', gap: '4px' } }, h('span', { class: 'faint' }, t('Protocol mode')), modeSelect),
-    makeTextInput('Ring buffer symbol', 'bufferSymbol', 'high-speed-acquisition-symbols'),
-    makeTextInput('write_count symbol', 'writeCountSymbol', 'high-speed-acquisition-symbols'),
-    makeTextInput('channel_count symbol', 'channelCountSymbol', 'high-speed-acquisition-symbols'),
-    makeTextInput('timestamp_frequency symbol', 'timestampFrequencySymbol', 'high-speed-acquisition-symbols'),
-    makeTextInput('Buffer address (optional)', 'bufferAddress'),
-    makeTextInput('write_count address (optional)', 'writeCountAddress'),
-    makeTextInput('channel_count address (optional)', 'channelCountAddress'),
-    makeTextInput('timestamp_frequency address (optional)', 'timestampFrequencyAddress'),
-    h('label', { style: { display: 'grid', gap: '4px' } }, h('span', { class: 'faint' }, t('Channel names')), channelNamesInput),
-    numericInput(h, t('Capacity (Phase 1 samples)'), config.capacity, setNumber('capacity'), { min: 2 }),
-    numericInput(h, t('Batch size (samples)'), config.batchSize, setNumber('batchSize'), { min: 1 }),
-    numericInput(h, t('Poll period (ms)'), config.pollPeriodMs, setNumber('pollPeriodMs'), { min: 1 }),
-    numericInput(h, t('Nominal sample rate (Hz)'), config.sampleRate, setNumber('sampleRate'), { min: 1 }),
-    symbols);
+  const count = value => Number(value || 0).toLocaleString();
+  const decimal = (value, digits = 1) => Number(value || 0).toFixed(digits);
+  const millis = seconds => `${decimal(seconds * 1000, 3)} ms`;
+  const rate = value => `${decimal(value)} B/s`;
+  const calls = (n, ms) => `${count(n)} / ${decimal(ms)} ms`;
+  const cell = (label, value) => h('div', { class: 'hsa-metric' }, h('dt', { class: 'faint' }, t(label)),
+    h('dd', { class: 'mono' }, value));
 
-  const card = (label, value) => h('div', { style: { padding: '9px 10px', border: '1px solid var(--line)', borderRadius: '6px', background: 'var(--bg-2)' } },
-    h('div', { class: 'faint', style: { fontSize: '11px' } }, t(label)), h('div', { class: 'mono', style: { marginTop: '3px' } }, value));
   const render = () => {
     if (!mounted) return;
-    const active = ['starting', 'running', 'stopping'].includes(state.phase);
-    startButton.className = active ? 'btn' : 'btn primary';
-    startButton.replaceChildren(icon(active ? 'stop' : 'record'), active ? t('Stop acquisition') : t('Start acquisition'));
-    phase.textContent = `${t('Status')}: ${state.phase || 'idle'}${state.error ? ` — ${state.error}` : ''}`;
+    const capturing = active();
+    startButton.disabled = actionPending || state.phase === 'starting' || state.phase === 'stopping';
+    startButton.className = capturing ? 'btn' : 'btn primary';
+    startButton.replaceChildren(icon(capturing ? 'stop' : 'play'), t(capturing ? 'Stop acquisition' : 'Start acquisition'));
+    for (const input of editable) input.disabled = capturing || actionPending;
+    phase.textContent = `${t(PHASE_LABEL[state.phase] || PHASE_LABEL.idle)}${state.error ? ` — ${state.error}` : ''}`;
     phase.style.color = state.error ? 'var(--err)' : '';
-    file.textContent = state.file || '';
-    metrics.replaceChildren(
-      card('Samples', Number(state.samples || 0).toLocaleString()),
-      card('Effective throughput', `${Number(state.throughputBytesPerSecond || 0).toFixed(1)} B/s`),
-      card('Raw DAP throughput', `${Number(state.rawReadThroughputBytesPerSecond || 0).toFixed(1)} B/s`),
-      card('DAP active throughput', `${Number(state.dapActiveThroughputBytesPerSecond || 0).toFixed(1)} B/s (data: ${Number(state.dataReadThroughputBytesPerSecond || 0).toFixed(1)} B/s)`),
-      card('Raw / saved bytes', `${Number(state.rawReadBytes || 0).toLocaleString()} / ${Number(state.savedPayloadBytes || 0).toLocaleString()} B`),
-      card('readMemory calls / time', `${Number(state.readMemoryCalls || 0).toLocaleString()} / ${Number(state.readMemoryTimeMs || 0).toFixed(1)} ms`),
-      card('Counter read time', `${Number(state.counterReadTimeMs || 0).toFixed(1)} ms (${Number(state.counterReadCalls || 0).toLocaleString()} calls)`),
-      card('Data read time', `${Number(state.dataReadTimeMs || 0).toFixed(1)} ms (${Number(state.dataReadCalls || 0).toLocaleString()} calls)`),
-      card('Decode / CSV time', `${Number(state.decodeTimeMs || 0).toFixed(1)} / ${Number(state.csvWriteTimeMs || 0).toFixed(1)} ms`),
-      card('Poll wait time', `${Number(state.pollWaitTimeMs || 0).toFixed(1)} ms (${Number(state.pollWaitCount || 0).toLocaleString()} waits)`),
-      card('Discarded batches', `${state.discardedBatches || 0} (overwrite: ${state.discardedOverwriteBatches || 0})`),
-      card('Backlog', `${state.backlog || 0} samples`),
-      card('Peak backlog', `${state.peakBacklog || 0} samples`),
-      card('Frame layout', state.frameSize ? `${state.frameSize} B × ${state.capacity} (${state.channelCount ?? 0} ch)` : '—'),
-      card('Maximum read latency', `${Number(state.maxReadLatencyMs || 0).toFixed(3)} ms`),
-      card('Actual sample rate', state.actualSampleRateHz ? `${Number(state.actualSampleRateHz).toFixed(3)} Hz (${Number(state.sampleRateErrorPercent).toFixed(3)} %)` : '—'),
-      card('Sample period mean', state.samplePeriodMeanSeconds ? `${(state.samplePeriodMeanSeconds * 1000).toFixed(6)} ms` : '—'),
-      card('Sample period min / max', state.samplePeriodMeanSeconds ? `${(state.samplePeriodMinSeconds * 1000).toFixed(6)} / ${(state.samplePeriodMaxSeconds * 1000).toFixed(6)} ms` : '—'),
-      card('Sample period std.dev.', state.samplePeriodMeanSeconds ? `${(state.samplePeriodStdDevSeconds * 1000).toFixed(6)} ms` : '—'),
-      card('Overflows', state.overflowCount || 0),
-      card('Overflow samples', state.overflowSamples || 0),
-      card('Recovery skipped', state.recoverySkippedFrames || 0),
-      card('Lost / duplicate / out-of-order', `${state.lostFrames || 0} / ${state.duplicateFrames || 0} / ${state.outOfOrderFrames || 0}`),
-      card('Check failures', state.checkFailures || 0));
+    file.hidden = !state.file;
+    file.textContent = state.file ? `${t('CSV output')} · ${state.file}` : '';
+
+    const compact = config.mode === COMPACT_MODE;
+    const integer = config.mode === 'integer-test';
+    const layoutKnown = state.mode === config.mode && state.frameSize;
+    const layoutText = layoutKnown ? t(compact ? '{channels} channels · {bytes} B/frame · {capacity} frames' : '{bytes} B/frame · {capacity} frames',
+      { channels: state.channelCount, bytes: state.frameSize, capacity: count(state.capacity) }) : '';
+    modeSummary.textContent = [t(modeLabel(config.mode) || 'Protocol mode'), layoutText].filter(Boolean).join(' · ');
+    channelNamesField.hidden = !compact;
+    capacityField.hidden = !integer;
+    sequenceNote.hidden = !compact;
+
+    const missing = target?.symbols.filter(symbol => symbol.address == null) || [];
+    targetStatus.textContent = targetError || (!studio.session.connected ? t('Connect a target before acquisition.')
+      : !target ? t('Looking up ELF symbols…') : missing.length
+        ? t('Missing ELF symbols: {names}', { names: missing.map(symbol => symbol.name).join(', ') })
+        : t('ELF symbols available'));
+    targetStatus.style.color = targetError || (studio.session.connected && missing.length) ? 'var(--err)' : '';
+    symbols.replaceChildren(...(target?.symbols || []).map(symbol => h('tr', null,
+      h('td', { class: 'mono' }, symbol.name),
+      h('td', { class: symbol.address == null ? 'faint' : 'mono' }, symbol.address == null
+        ? (target.connected ? t('Not found') : '—') : `0x${symbol.address.toString(16).toUpperCase()}`))));
+    layout.textContent = layoutText ? `${t('Frame layout')} · ${layoutText}` : '';
+    dwtClock.textContent = layoutKnown && state.timestampFrequency
+      ? `${t('DWT clock')} · ${count(state.timestampFrequency)} Hz` : '';
+
+    const capturedCompact = (state.mode || config.mode) === COMPACT_MODE;
+    const capturedInteger = (state.mode || config.mode) === 'integer-test';
+    const hasPeriods = state.samplePeriodMeanSeconds > 0;
+    const mcuRate = hasPeriods ? `${decimal(state.actualSampleRateHz, 3)} Hz (${decimal(state.sampleRateErrorPercent, 3)}%)` : '—';
+    const studioPeak = state.maxReadLatencyMs > 0 ? `${decimal(state.maxReadLatencyMs, 3)} ms` : '—';
+    overview.replaceChildren(cell('Saved samples', count(state.samples)),
+      ...(capturedCompact ? [cell('MCU actual sample rate', mcuRate)] : []),
+      cell('Saved payload rate', rate(state.savedThroughputBytesPerSecond)),
+      cell('Reader lost frames', count(state.lostFrames)));
+    mcuDetails.hidden = !capturedCompact;
+    mcuSummary.textContent = hasPeriods ? ` · ${t('MCU longest sample interval')} ${millis(state.samplePeriodMaxSeconds)}` : '';
+    mcuMetrics.replaceChildren(cell('MCU longest sample interval', hasPeriods ? millis(state.samplePeriodMaxSeconds) : '—'),
+      cell('Sample interval mean', hasPeriods ? millis(state.samplePeriodMeanSeconds) : '—'),
+      cell('Sample interval min', hasPeriods ? millis(state.samplePeriodMinSeconds) : '—'),
+      cell('Sample interval std. dev.', hasPeriods ? millis(state.samplePeriodStdDevSeconds) : '—'),
+      cell('DWT timestamp anomalies', count(state.timestampAnomalies)));
+    studioSummary.textContent = ` · ${t('Studio batch read chain time (max)')} ${studioPeak}`;
+    studioMetrics.replaceChildren(
+      cell('Buffer backlog / peak', `${count(state.backlog)} / ${count(state.peakBacklog)}`),
+      cell('Overflows / overwritten frames', `${count(state.overflowCount)} / ${count(state.overflowSamples)}`),
+      cell('Recovery skipped frames', count(state.recoverySkippedFrames)),
+      cell('Discarded batches', count(state.discardedOverwriteBatches)),
+      cell('Raw DAP throughput', rate(state.rawReadThroughputBytesPerSecond)),
+      cell('DAP active / ring data throughput', `${rate(state.dapActiveThroughputBytesPerSecond)} / ${rate(state.dataReadThroughputBytesPerSecond)}`),
+      cell('DAP bytes / saved payload', `${count(state.rawReadBytes)} / ${count(state.savedPayloadBytes)} B`),
+      cell('readMemory calls / time', calls(state.readMemoryCalls, state.readMemoryTimeMs)),
+      cell('Counter reads / time', calls(state.counterReadCalls, state.counterReadTimeMs)),
+      cell('Ring data reads / time', calls(state.dataReadCalls, state.dataReadTimeMs)),
+      cell('Decode / CSV write time', `${decimal(state.decodeTimeMs)} / ${decimal(state.csvWriteTimeMs)} ms`),
+      cell('Idle poll waits / time', calls(state.pollWaitCount, state.pollWaitTimeMs)));
+    integerChecks.hidden = !capturedInteger;
+    integerMetrics.replaceChildren(cell('Duplicate / out-of-order frames', `${count(state.duplicateFrames)} / ${count(state.outOfOrderFrames)}`),
+      cell('Check failures', count(state.checkFailures)));
   };
 
-  const body = h('div', { style: { padding: '14px', display: 'flex', flexDirection: 'column', gap: '14px', overflow: 'auto' } },
-    h('div', { class: 'view-toolbar' }, startButton, h('span', { class: 'grow' }), phase),
-    h('div', { class: 'faint', style: { fontSize: '12px' } }, t('Address fields override symbols. Leave them empty to resolve names from the current ELF catalog.')),
-    form,
-    h('div', { class: 'faint', style: { fontSize: '12px' } }, t('Acquisition only reads memory through the active session; it never writes, halts, or resets the MCU.')),
-    h('div', { class: 'faint', style: { fontSize: '12px' } }, t('The compact-mode CSV sequence is inferred from the Studio read cursor; it is not stored in MCU frames.')),
-    metrics, file);
+  const refreshTarget = async () => {
+    if (!mounted) return;
+    const request = ++targetRequest;
+    target = null;
+    targetError = '';
+    connected = studio.session.connected;
+    render();
+    try {
+      const next = await studio.main.invoke('targetInfo', { mode: config.mode });
+      if (request === targetRequest) target = next;
+    } catch (error) {
+      if (request === targetRequest) targetError = error.message;
+    }
+    if (request === targetRequest) render();
+  };
+  const integerMetrics = h('dl', { class: 'hsa-metrics' });
+  const integerChecks = detail('Integer-stream checks', null, integerMetrics);
+  const body = h('div', { class: 'hsa-view' }, h('style', null, STYLES),
+    h('div', { class: 'view-toolbar' }, startButton, phase),
+    h('div', { class: 'hsa-context' }, modeSummary, targetStatus),
+    channelNamesField, file, overview, mcuDetails, studioDetails, integerChecks,
+    targetDetails, settings, sequenceNote);
 
   studio.main.onMessage(message => { if (message.type === 'state') { state = message.state; render(); } });
-  studio.session.on('catalog', refreshSymbols);
-  studio.session.on('status', render);
-  refreshSymbols();
+  studio.session.on('catalog', refreshTarget);
+  studio.session.on('status', () => { if (connected !== studio.session.connected) void refreshTarget(); });
   studio.main.invoke('state').then(value => { state = value; render(); }).catch(() => {});
-  studio.views.register('view', { title: t('High-speed Acquisition'), icon: 'record', location: 'editor', render: container => {
-    mounted = true; container.append(body); render(); return { dispose: () => { mounted = false; } };
+  studio.views.register('view', { title: t('High-speed Acquisition'), icon: 'chip', location: 'editor', render: container => {
+    mounted = true;
+    container.append(body);
+    void refreshTarget();
+    return { dispose: () => { mounted = false; targetRequest++; } };
   } });
   studio.commands.register('open', t('Open High-speed Acquisition'), () => studio.views.open('view'));
-  studio.ui.addToolbarButton({ title: t('High-speed Acquisition'), icon: 'record', run: () => studio.views.open('view') });
+  studio.ui.addToolbarButton({ title: t('High-speed Acquisition'), icon: 'chip', run: () => studio.views.open('view') });
 }
